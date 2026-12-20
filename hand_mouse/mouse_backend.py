@@ -1,0 +1,149 @@
+"""Mouse backends: Win32 SendInput on Windows, a null backend elsewhere."""
+
+from __future__ import annotations
+
+import sys
+from dataclasses import dataclass, field
+from typing import Protocol
+
+
+class MouseBackend(Protocol):
+    def screen_size(self) -> tuple[int, int]: ...
+
+    def move(self, x: int, y: int) -> None: ...
+
+    def button_down(self, button: str) -> None: ...
+
+    def button_up(self, button: str) -> None: ...
+
+    def click(self, button: str) -> None: ...
+
+    def release_all(self) -> None: ...
+
+
+@dataclass
+class NullMouseBackend:
+    """Records mouse actions without touching the OS cursor. Used in tests and demo."""
+
+    width: int = 1920
+    height: int = 1080
+    x: int = 0
+    y: int = 0
+    buttons_down: set[str] = field(default_factory=set)
+    history: list[tuple] = field(default_factory=list)
+
+    def screen_size(self) -> tuple[int, int]:
+        return self.width, self.height
+
+    def move(self, x: int, y: int) -> None:
+        self.x = int(x)
+        self.y = int(y)
+        self.history.append(("move", self.x, self.y))
+
+    def button_down(self, button: str) -> None:
+        self.buttons_down.add(button)
+        self.history.append(("down", button))
+
+    def button_up(self, button: str) -> None:
+        self.buttons_down.discard(button)
+        self.history.append(("up", button))
+
+    def click(self, button: str) -> None:
+        self.history.append(("click", button))
+        self.button_down(button)
+        self.button_up(button)
+
+    def release_all(self) -> None:
+        for button in list(self.buttons_down):
+            self.button_up(button)
+        self.history.append(("release_all",))
+
+
+class Win32MouseBackend:
+    """Low-latency absolute mouse control through user32 SendInput."""
+
+    def __init__(self) -> None:
+        if sys.platform != "win32":
+            raise RuntimeError("Win32MouseBackend requires Windows")
+        import ctypes
+        from ctypes import wintypes
+
+        self._ctypes = ctypes
+        self._user32 = ctypes.windll.user32
+        try:
+            self._user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+        ulong_ptr = ctypes.c_ulonglong if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_ulong
+
+        class MOUSEINPUT(ctypes.Structure):
+            _fields_ = (
+                ("dx", wintypes.LONG),
+                ("dy", wintypes.LONG),
+                ("mouseData", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD),
+                ("dwExtraInfo", ulong_ptr),
+            )
+
+        class INPUT(ctypes.Structure):
+            _fields_ = (("type", wintypes.DWORD), ("mi", MOUSEINPUT))
+
+        self._MOUSEINPUT = MOUSEINPUT
+        self._INPUT = INPUT
+        self._INPUT_MOUSE = 0
+        self._MOVE = 0x0001
+        self._LEFTDOWN = 0x0002
+        self._LEFTUP = 0x0004
+        self._RIGHTDOWN = 0x0008
+        self._RIGHTUP = 0x0010
+        self._ABSOLUTE = 0x8000
+        self._VIRTUALDESK = 0x4000
+        self._buttons_down: set[str] = set()
+
+    def screen_size(self) -> tuple[int, int]:
+        width = int(self._user32.GetSystemMetrics(0))
+        height = int(self._user32.GetSystemMetrics(1))
+        return max(width, 1), max(height, 1)
+
+    def move(self, x: int, y: int) -> None:
+        width, height = self.screen_size()
+        abs_x = int(round(int(x) * 65535 / max(width - 1, 1)))
+        abs_y = int(round(int(y) * 65535 / max(height - 1, 1)))
+        self._send(abs_x, abs_y, self._MOVE | self._ABSOLUTE)
+
+    def button_down(self, button: str) -> None:
+        flag = self._LEFTDOWN if button == "left" else self._RIGHTDOWN
+        self._send(0, 0, flag)
+        self._buttons_down.add(button)
+
+    def button_up(self, button: str) -> None:
+        flag = self._LEFTUP if button == "left" else self._RIGHTUP
+        self._send(0, 0, flag)
+        self._buttons_down.discard(button)
+
+    def click(self, button: str) -> None:
+        self.button_down(button)
+        self.button_up(button)
+
+    def release_all(self) -> None:
+        for button in ("left", "right"):
+            if button in self._buttons_down:
+                self.button_up(button)
+        # Always send ups so a stuck OS button cannot survive pause or exit.
+        self._send(0, 0, self._LEFTUP)
+        self._send(0, 0, self._RIGHTUP)
+        self._buttons_down.clear()
+
+    def _send(self, dx: int, dy: int, flags: int) -> None:
+        inp = self._INPUT()
+        inp.type = self._INPUT_MOUSE
+        inp.mi = self._MOUSEINPUT(dx, dy, 0, flags, 0, 0)
+        self._user32.SendInput(1, self._ctypes.byref(inp), self._ctypes.sizeof(inp))
+
+
+def create_mouse_backend(*, demo: bool = False, force_null: bool = False) -> MouseBackend:
+    if demo or force_null or sys.platform != "win32":
+        return NullMouseBackend()
+    return Win32MouseBackend()

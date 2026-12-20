@@ -1,0 +1,9 @@
+# Free, open-source runtime dependencies for Windows (Python 3.10–3.13).
+# MediaPipe pulls OpenCV; keep a single OpenCV package to avoid cv2 clashes.
+mediapipe>=0.10.30
+opencv-contrib-python>=4.8.0
+numpy>=1.24.0
+customtkinter>=5.2.2
+Pillow>=10.0.0
+pynput>=1.7.6
+pytest>=8.0.0
