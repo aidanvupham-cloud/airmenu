@@ -2,7 +2,7 @@
 
 Local Windows desktop app that moves and clicks the mouse from a regular webcam using real-time hand tracking. This is a native desktop program, not a web app.
 
-The interface is **AirMenu**: a frosted white / silver floating rail with amber-gold highlights. Summon it and the **Apps** panel opens first, so you can switch to a running window or launch a pinned app with one tap.
+The interface is **AirMenu**: a transparent floating rail of frosted circles with a silver / amber-gold slide-out. The app stays in the background with no big window. Summon the menu from anywhere and the **Apps** panel opens first. The camera preview stays hidden until you tap **Cam**.
 
 ## What it does
 
@@ -24,22 +24,26 @@ The interface is **AirMenu**: a frosted white / silver floating rail with amber-
 | Double click | Two quick thumb + index pinches |
 | Right click | Thumb + middle finger pinch |
 | Scroll | Two-finger vertical slide (touch mode) |
-| Summon / hide AirMenu | Two-finger swipe down, `F7`, or `Ctrl+Shift+A` |
+| Summon AirMenu | Two-finger swipe down, `F7`, or `Ctrl+Shift+A` |
+| Hide AirMenu | Two-finger swipe up, **Hide**, or `F7` |
 | Pause / resume OS mouse | AirMenu **Link**, `Ctrl+Shift+Space`, or `F8` |
 | Cycle monitors | `F9` or `Ctrl+Shift+M` |
+| Quit | Tray icon, or `Ctrl+Shift+Q` |
 
 If the hand leaves the frame or OS control is paused, any held mouse button is released automatically.
 
 ## AirMenu
 
-The circular rail sits on the right edge of the desktop:
+On Windows the tracker runs in the background. Summoning opens only the borderless, always-on-top translucent menu on the active monitor, near the cursor. The desktop shows through around the circles and between the rail and the panel. Hide clears the screen completely.
+
+The circular rail:
 
 1. **Apps** (default panel whenever the menu is summoned)
 2. Link / Control
 3. Screens
 4. Quick actions
-5. Camera mini-window
-6. Calibration
+5. Camera mini-window (hidden until tapped)
+6. Calibration, including the **Sound Effects** toggle
 7. Hide
 
 ### Apps panel
@@ -47,6 +51,7 @@ The circular rail sits on the right edge of the desktop:
 - **Open windows**: on Windows, AirMenu enumerates visible top-level desktop windows with `EnumWindows`, skipping tool windows, invisible windows, and AirMenu itself. Tap a row to restore and focus that window (`ShowWindow` + `SetForegroundWindow`).
 - **Pinned apps**: Browser, File Explorer, Calculator, Notepad, and Terminal by default. **+ Add App** opens a file dialog for `.exe` / `.lnk` / `.bat`. Each pin has a remove button.
 - Demo / Linux mode shows realistic sample open windows so the panel is easy to try without Win32.
+- Original crystalline UI chimes play for summon, dismiss, select, hover, and pinch-click. They are synthesized in-app, and **Sound Effects** is saved in config.
 
 ## Monitor modes
 
@@ -87,6 +92,7 @@ AirMenu stores these in `%APPDATA%\HandMouseController\config.json`:
 - Pre-pinch lock
 - Monitor mode and locked display
 - Touch mode and two-finger scroll
+- Sound Effects
 - Active zone margin
 - Smoothing
 - Dead zone

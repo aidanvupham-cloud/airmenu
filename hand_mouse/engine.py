@@ -69,6 +69,7 @@ class PreviewState:
     scrolling: bool = False
     scroll_wheel: int = 0
     swipe_summon: bool = False
+    swipe_dismiss: bool = False
     demo: bool = False
     events: list[str] = field(default_factory=list)
 
@@ -156,6 +157,7 @@ class TrackingEngine:
                 scrolling=preview.scrolling,
                 scroll_wheel=preview.scroll_wheel,
                 swipe_summon=preview.swipe_summon,
+                swipe_dismiss=preview.swipe_dismiss,
                 demo=preview.demo,
                 events=list(preview.events),
             )
@@ -340,6 +342,7 @@ class TrackingEngine:
                 scrolling=scroll.active,
                 scroll_wheel=scroll.wheel,
                 swipe_summon=swipe.summoned,
+                swipe_dismiss=swipe.dismissed,
                 demo=self.demo,
                 events=[event.value for event in gesture.events],
             )

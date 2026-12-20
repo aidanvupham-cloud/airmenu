@@ -1,4 +1,4 @@
-"""AirMenu — a frosted floating overlay for hand-tracked desktop control."""
+"""AirMenu — a transparent floating overlay for hand-tracked desktop control."""
 
 from __future__ import annotations
 
@@ -29,14 +29,31 @@ from hand_mouse.config import (
     default_config_path,
     load_config,
     save_config,
+    user_data_dir,
 )
 from hand_mouse.desktop_actions import ActionLog
 from hand_mouse.engine import TrackingEngine
 from hand_mouse.hotkeys import HotkeyListener
 from hand_mouse.landmarks import ANCHOR_INDEX, ANCHOR_PALM
+from hand_mouse.menu_layout import (
+    MENU_H,
+    MENU_W,
+    OVERLAY_ALPHA,
+    PANEL_W,
+    RAIL_GAP,
+    RAIL_W,
+    TRANSPARENT_COLOR,
+    geometry_string,
+    initial_menu_state,
+    monitor_for_point,
+    os_cursor_pos,
+    place_menu,
+    placement_desktop,
+)
 from hand_mouse.monitors import MONITOR_LOCK, MONITOR_SPAN
 from hand_mouse.mouse_backend import create_mouse_backend
-from hand_mouse.touch import MenuState
+from hand_mouse.sounds import SoundPlayer
+from hand_mouse.tray import TrayIcon
 
 
 FROST = "#F7F4EE"
@@ -52,16 +69,7 @@ WHITE = "#FFFCF7"
 ROW = "#F3EEE4"
 ROW_ACTIVE = "#F6E7C2"
 DANGER = "#B85C4A"
-OK = "#5F7F58"
-DESK = "#C9C2B4"
-DESK_DARK = "#B7B0A2"
 FAMILY = "DejaVu Sans"
-
-RAIL_W = 78
-PANEL_W = 300
-MENU_H = 640
-MENU_W = RAIL_W + PANEL_W
-ORB = 68
 
 RAIL_ITEMS = (
     ("apps", "Apps"),
@@ -71,6 +79,11 @@ RAIL_ITEMS = (
     ("camera", "Cam"),
     ("calibration", "Tune"),
     ("close", "Hide"),
+)
+
+WALLPAPER_CANDIDATES = (
+    Path("/usr/share/backgrounds/macos-wallpaper.png"),
+    Path("/usr/share/backgrounds/desktop-background-1.png"),
 )
 
 
@@ -91,13 +104,14 @@ class HandMouseApp(tk.Tk):
         self.config_data = load_config(self.config_path)
         self._save_job: str | None = None
         self._closing = False
-        self._preview_photo = None
         self._camera_photo = None
-        self._tick_angle = 0.0
+        self._wallpaper_photo = None
         self._hits: list[tuple[float, float, float, float, str, object]] = []
         self._ripples: list[tuple[float, float, float]] = []
         self._drag_slider: str | None = None
-        self.menu = MenuState()
+        self._hover_key: tuple | None = None
+        self._menu_origin = (0, 0)
+        self.menu = initial_menu_state(demo=demo, screenshot=screenshot_path is not None)
         self.actions = ActionLog()
         self.app_log = AppActionLog()
         self._open_windows = []
@@ -106,15 +120,20 @@ class HandMouseApp(tk.Tk):
         self._toast = ""
         self._toast_until = 0.0
         self._cameras: list[int] = [0]
-        self.stage = bool(demo or screenshot_path)
+        self._last_click_events: tuple[str, ...] = ()
+        # Linux / demo cannot punch a real transparent hole, so they composite
+        # the floating menu over a borderless wallpaper instead.
+        self.demo_backdrop = bool(demo or screenshot_path or sys.platform != "win32")
 
         self.title("AirMenu")
-        self.configure(bg=DESK if self.stage else FROST)
+        self.withdraw()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.bind("<Escape>", lambda _e: self._collapse_menu())
         self.bind("<F7>", lambda _e: self._toggle_menu())
         self.bind("<F8>", lambda _e: self._toggle_pause())
         self.bind("<F9>", lambda _e: self._cycle_monitor())
+        self.bind("<Control-Shift-Q>", lambda _e: self._on_close())
+        self.bind("<Control-Shift-q>", lambda _e: self._on_close())
 
         self.mouse = create_mouse_backend(demo=demo)
         self.engine = TrackingEngine(self.config_data, demo=demo, mouse=self.mouse)
@@ -124,37 +143,72 @@ class HandMouseApp(tk.Tk):
             self.engine.set_monitor(primary.index, warp=False)
             self.config_data.locked_monitor = primary.index
 
-        if self.demo or self.screenshot_path is not None:
-            self.menu.summon()
-            self.menu.camera_visible = True
-        else:
-            self.menu.collapse()
-
+        self.sounds = SoundPlayer(
+            enabled=self.config_data.sound_enabled,
+            directory=user_data_dir() / "sounds",
+        )
         self._build()
-        self._place_windows()
         self.engine.start()
         self.hotkeys = HotkeyListener(
             self._hotkey_toggle,
             self._hotkey_cycle_monitor,
             self._hotkey_summon,
+            self._hotkey_quit,
         )
         self.hotkeys.start()
+        self.tray = TrayIcon(on_show=self._tray_show, on_quit=self._hotkey_quit)
+        self.tray.start()
+        if self.menu.open:
+            self._show_menu(play_sound=False)
         self.after(30, self._tick)
         if self.screenshot_path is not None:
             self.after(int(self.screenshot_delay * 1000), self._capture_screenshot)
 
     def _build(self) -> None:
-        if not self.stage:
-            self.overrideredirect(True)
-            self.attributes("-topmost", True)
-        self.canvas = tk.Canvas(self, bg=DESK if self.stage else FROST, highlightthickness=0, bd=0)
-        self.canvas.pack(fill="both", expand=True)
-        self.canvas.bind("<Button-1>", self._on_down)
-        self.canvas.bind("<B1-Motion>", self._on_drag)
-        self.canvas.bind("<ButtonRelease-1>", self._on_up)
-        self.canvas.bind("<MouseWheel>", self._on_wheel)
-        self.canvas.bind("<Button-4>", lambda e: self._scroll_apps(-1))
-        self.canvas.bind("<Button-5>", lambda e: self._scroll_apps(1))
+        self.backdrop = None
+        self.overlay = None
+        if self.demo_backdrop:
+            self.backdrop = tk.Toplevel(self)
+            self.backdrop.overrideredirect(True)
+            self.backdrop.attributes("-topmost", True)
+            self.backdrop.configure(bg="#1B2430")
+            sw = max(self.winfo_screenwidth(), 1280)
+            sh = max(self.winfo_screenheight(), 720)
+            self.backdrop.geometry(geometry_string(sw, sh, 0, 0))
+            self.canvas = tk.Canvas(self.backdrop, bg="#1B2430", highlightthickness=0, bd=0)
+            self.canvas.pack(fill="both", expand=True)
+            self._bind_canvas(self.canvas)
+            self.backdrop.bind("<F7>", lambda _e: self._toggle_menu())
+            self.backdrop.bind("<Escape>", lambda _e: self._collapse_menu())
+            self.backdrop.bind("<Control-Shift-Q>", lambda _e: self._on_close())
+            if not self.menu.open:
+                self.backdrop.withdraw()
+        else:
+            self.overlay = tk.Toplevel(self)
+            self.overlay.overrideredirect(True)
+            self.overlay.attributes("-topmost", True)
+            try:
+                self.overlay.attributes("-alpha", OVERLAY_ALPHA)
+            except tk.TclError:
+                pass
+            try:
+                self.overlay.configure(bg=TRANSPARENT_COLOR)
+                self.overlay.attributes("-transparentcolor", TRANSPARENT_COLOR)
+            except tk.TclError:
+                self.overlay.configure(bg=FROST)
+            self.canvas = tk.Canvas(
+                self.overlay,
+                width=MENU_W,
+                height=MENU_H,
+                bg=TRANSPARENT_COLOR,
+                highlightthickness=0,
+                bd=0,
+            )
+            self.canvas.pack(fill="both", expand=True)
+            self._bind_canvas(self.canvas)
+            self.overlay.bind("<F7>", lambda _e: self._toggle_menu())
+            self.overlay.bind("<Escape>", lambda _e: self._collapse_menu())
+            self.overlay.withdraw()
 
         self.camera_win = tk.Toplevel(self)
         self.camera_win.title("AirMenu Camera")
@@ -165,35 +219,16 @@ class HandMouseApp(tk.Tk):
             self.camera_win, width=320, height=214, bg="#2A2723", highlightthickness=0, bd=0
         )
         self.camera_canvas.pack(padx=8, pady=8)
-        if not self.menu.camera_visible:
-            self.camera_win.withdraw()
+        self.camera_win.withdraw()
 
-    def _place_windows(self) -> None:
-        self.update_idletasks()
-        sw = max(self.winfo_screenwidth(), 1280)
-        sh = max(self.winfo_screenheight(), 720)
-        if self.stage:
-            width = min(1600, sw - 40)
-            height = min(960, sh - 60)
-            x = max((sw - width) // 2, 0)
-            y = max((sh - height) // 2, 0)
-            self.geometry(f"{width}x{height}+{x}+{y}")
-            self.camera_win.geometry(f"336x230+{x + 28}+{y + height - 270}")
-        else:
-            self._place_overlay()
-            self.camera_win.geometry(f"336x230+28+{sh - 280}")
-
-    def _place_overlay(self) -> None:
-        sw = max(self.winfo_screenwidth(), 800)
-        sh = max(self.winfo_screenheight(), 600)
-        if self.menu.open:
-            x = sw - MENU_W - 22
-            y = max((sh - MENU_H) // 2, 16)
-            self.geometry(f"{MENU_W}x{MENU_H}+{x}+{y}")
-        else:
-            x = sw - ORB - 18
-            y = max((sh - ORB) // 2, 16)
-            self.geometry(f"{ORB}x{ORB}+{x}+{y}")
+    def _bind_canvas(self, canvas: tk.Canvas) -> None:
+        canvas.bind("<Button-1>", self._on_down)
+        canvas.bind("<B1-Motion>", self._on_drag)
+        canvas.bind("<ButtonRelease-1>", self._on_up)
+        canvas.bind("<Motion>", self._on_motion)
+        canvas.bind("<MouseWheel>", self._on_wheel)
+        canvas.bind("<Button-4>", lambda e: self._scroll_apps(-1))
+        canvas.bind("<Button-5>", lambda e: self._scroll_apps(1))
 
     def _hide_camera(self) -> None:
         self.menu.camera_visible = False
@@ -208,46 +243,83 @@ class HandMouseApp(tk.Tk):
     def _hotkey_summon(self) -> None:
         self.after(0, self._toggle_menu)
 
+    def _hotkey_quit(self) -> None:
+        self.after(0, self._on_close)
+
+    def _tray_show(self) -> None:
+        self.after(0, self._summon_menu)
+
     def _toggle_pause(self) -> None:
         self.engine.toggle_paused()
-        self._chime()
+        self.sounds.play("select")
 
     def _cycle_monitor(self) -> None:
         index = self.engine.cycle_monitor()
         self.config_data.locked_monitor = index
         self._queue_save()
+        self.sounds.play("select")
         self._toast_msg(f"Display {index}")
 
     def _toggle_menu(self) -> None:
-        opened = self.menu.toggle()
-        if opened:
-            self.menu.panel = "apps"
-            self._refresh_windows(force=True)
-            self._chime()
-        if not self.stage:
-            self._place_overlay()
+        if self.menu.open:
+            self._collapse_menu()
+        else:
+            self._summon_menu()
 
     def _summon_menu(self) -> None:
         self.menu.summon()
         self._refresh_windows(force=True)
-        self._chime()
-        if not self.stage:
-            self._place_overlay()
+        self._show_menu(play_sound=True)
 
     def _collapse_menu(self) -> None:
+        was_open = self.menu.open
         self.menu.collapse()
-        if not self.stage:
-            self._place_overlay()
+        if self.overlay is not None:
+            self.overlay.withdraw()
+        if self.backdrop is not None:
+            self.backdrop.withdraw()
+        if was_open:
+            self.sounds.play("dismiss")
 
-    def _chime(self) -> None:
-        if not self.config_data.sound_enabled or sys.platform != "win32":
-            return
-        try:
-            import winsound
+    def _show_menu(self, *, play_sound: bool) -> None:
+        self._place_menu_window()
+        if self.backdrop is not None:
+            self.backdrop.deiconify()
+            self.backdrop.lift()
+        if self.overlay is not None:
+            self.overlay.deiconify()
+            self.overlay.lift()
+        if play_sound:
+            self.sounds.play("summon")
 
-            winsound.MessageBeep(winsound.MB_OK)
-        except Exception:
-            pass
+    def _active_cursor(self, preview=None) -> tuple[int, int] | None:
+        point = os_cursor_pos()
+        if point is not None:
+            return point
+        if preview is not None and preview.cursor is not None and not self.demo_backdrop:
+            return preview.cursor
+        return None
+
+    def _place_menu_window(self) -> None:
+        preview = self.engine.snapshot()
+        screen_w = max(self.winfo_screenwidth(), 800)
+        screen_h = max(self.winfo_screenheight(), 600)
+        desktop = placement_desktop(
+            preview.desktop or self.engine.desktop,
+            demo=self.demo_backdrop,
+            screen_w=screen_w,
+            screen_h=screen_h,
+        )
+        cursor = self._active_cursor(preview)
+        monitor = monitor_for_point(desktop, cursor)
+        x, y = place_menu(monitor, cursor=cursor)
+        self._menu_origin = (x, y)
+        if self.overlay is not None:
+            self.overlay.geometry(geometry_string(MENU_W, MENU_H, x, y))
+        if self.camera_win.state() != "withdrawn":
+            cam_x = monitor.x + 24
+            cam_y = monitor.bottom - 260
+            self.camera_win.geometry(geometry_string(336, 230, cam_x, cam_y))
 
     def _toast_msg(self, text: str, seconds: float = 1.6) -> None:
         self._toast = text
@@ -262,6 +334,7 @@ class HandMouseApp(tk.Tk):
         self._save_job = None
         save_config(self.config_data, self.config_path)
         self.engine.update_config(self.config_data)
+        self.sounds.set_enabled(self.config_data.sound_enabled)
 
     def _refresh_windows(self, *, force: bool = False) -> None:
         now = time.perf_counter()
@@ -271,6 +344,10 @@ class HandMouseApp(tk.Tk):
         try:
             own.append(int(self.winfo_id()))
             own.append(int(self.camera_win.winfo_id()))
+            if self.overlay is not None:
+                own.append(int(self.overlay.winfo_id()))
+            if self.backdrop is not None:
+                own.append(int(self.backdrop.winfo_id()))
         except Exception:
             pass
         self._open_windows = list_open_windows(demo=self.demo or sys.platform != "win32", own_hwnds=own)
@@ -280,13 +357,22 @@ class HandMouseApp(tk.Tk):
         if self._closing:
             return
         preview = self.engine.snapshot()
-        if preview.swipe_summon:
-            self._toggle_menu()
+        if preview.swipe_summon and not self.menu.open:
+            self._summon_menu()
+        elif preview.swipe_dismiss and self.menu.open:
+            self._collapse_menu()
         if preview.monitor_index:
             self.config_data.locked_monitor = preview.monitor_index
+        events = tuple(preview.events)
+        if events != self._last_click_events and any(
+            name in events for name in ("left_click", "right_click", "LEFT_CLICK", "RIGHT_CLICK")
+        ):
+            self.sounds.play("click")
+        self._last_click_events = events
         if self.menu.open and self.menu.panel == "apps":
             self._refresh_windows()
-        self._draw(preview)
+        if self.menu.open:
+            self._draw(preview)
         self._draw_camera(preview)
         self.after(33, self._tick)
 
@@ -295,125 +381,51 @@ class HandMouseApp(tk.Tk):
         self._hits.clear()
         width = max(self.canvas.winfo_width(), 1)
         height = max(self.canvas.winfo_height(), 1)
-        if self.stage:
-            self._draw_stage(preview, width, height)
-            menu_x = width - MENU_W - 28
-            menu_y = max((height - MENU_H) // 2, 18)
-            if self.menu.open:
-                self._draw_menu(preview, menu_x, menu_y)
-            else:
-                self._draw_orb(width - ORB - 22, height // 2 - ORB // 2)
+        if self.demo_backdrop:
+            self._draw_wallpaper(width, height)
+            self._place_menu_window()
+            menu_x, menu_y = self._menu_origin
         else:
-            if self.menu.open:
-                self._draw_menu(preview, 0, 0)
-            else:
-                self._draw_orb(0, 0)
+            menu_x, menu_y = 0, 0
+        self._draw_menu(preview, menu_x, menu_y)
         self._draw_ripples()
         if self._toast and time.perf_counter() < self._toast_until:
             self._draw_toast(width, height)
 
-    def _draw_stage(self, preview, width: int, height: int) -> None:
-        self.canvas.create_rectangle(0, 0, width, height, fill=DESK, outline="")
-        self.canvas.create_rectangle(0, 0, width, 54, fill="#D8D1C4", outline="")
-        self.canvas.create_text(
-            28, 28, text="AirMenu  ·  hand desktop", fill=INK, anchor="w", font=(FAMILY, 16, "bold")
-        )
-        status = "PAUSED" if preview.os_paused else "LIVE"
-        color = AMBER if preview.os_paused else OK
-        self.canvas.create_text(
-            width - 28,
-            28,
-            text=f"{status}   {preview.fps:4.1f} FPS   MON {preview.monitor_index}",
-            fill=color,
-            anchor="e",
-            font=(FAMILY, 12, "bold"),
-        )
-        desktop = preview.desktop or self.engine.desktop
-        tile_w = 210
-        tile_h = 118
-        gap = 18
-        total = len(desktop.monitors) * tile_w + max(len(desktop.monitors) - 1, 0) * gap
-        left = 28
-        top = 78
-        for i, monitor in enumerate(desktop.monitors):
-            x = left + i * (tile_w + gap)
-            active = monitor.index == preview.monitor_index
-            self.canvas.create_rectangle(
-                x, top, x + tile_w, top + tile_h, fill=WHITE, outline=GOLD if active else SILVER, width=2
-            )
-            self.canvas.create_text(
-                x + 14, top + 22, text=monitor.label, fill=INK, anchor="w", font=(FAMILY, 12, "bold")
-            )
-            self.canvas.create_text(
-                x + 14,
-                top + 48,
-                text=f"{monitor.width}×{monitor.height}",
-                fill=MUTED,
-                anchor="w",
-                font=(FAMILY, 11),
-            )
-            origin = "primary" if monitor.primary else f"origin {monitor.x},{monitor.y}"
-            self.canvas.create_text(x + 14, top + 72, text=origin, fill=MUTED, anchor="w", font=(FAMILY, 11))
-            if active:
-                self.canvas.create_text(
-                    x + 14, top + 96, text="active display", fill=GOLD_DEEP, anchor="w", font=(FAMILY, 10, "bold")
-                )
-        _ = total
-        # Soft desktop cards so the floating menu reads as an overlay.
-        self.canvas.create_rectangle(28, 220, 430, 430, fill=WHITE, outline=SILVER, width=1)
-        self.canvas.create_text(48, 248, text="Open windows", fill=INK, anchor="w", font=(FAMILY, 13, "bold"))
-        for i, window in enumerate(self._open_windows[:5]):
-            self.canvas.create_text(
-                48, 280 + i * 26, text=window.title, fill=MUTED, anchor="w", font=(FAMILY, 11)
-            )
-        if preview.scrolling:
-            self.canvas.create_text(
-                48, 456, text="Two-finger scroll", fill=GOLD_DEEP, anchor="w", font=(FAMILY, 12, "bold")
-            )
-        if preview.cursor is not None:
-            self._draw_stage_reticle(preview, width, height)
+    def _draw_wallpaper(self, width: int, height: int) -> None:
+        if self._wallpaper_photo is None or getattr(self, "_wallpaper_size", None) != (width, height):
+            image = self._load_wallpaper(width, height)
+            self._wallpaper_photo = ImageTk.PhotoImage(image)
+            self._wallpaper_size = (width, height)
+        self.canvas.create_image(0, 0, image=self._wallpaper_photo, anchor="nw")
 
-    def _draw_stage_reticle(self, preview, width: int, height: int) -> None:
-        hud = preview.hud_cursor
-        if hud is None:
-            return
-        x = 80 + hud[0] * min(520, width * 0.38)
-        y = 500 + hud[1] * 180
-        color = AMBER if preview.cursor_locked or preview.left_pinch else GOLD_DEEP
-        radius = 18 - 8 * preview.pinch_percent
-        self.canvas.create_oval(x - radius, y - radius, x + radius, y + radius, outline=color, width=2)
-        self.canvas.create_oval(x - 4, y - 4, x + 4, y + 4, fill=color, outline="")
-
-    def _draw_orb(self, x: float, y: float) -> None:
-        self.canvas.create_oval(x + 2, y + 4, x + ORB + 2, y + ORB + 4, fill="#C8C0B2", outline="")
-        self.canvas.create_oval(x, y, x + ORB, y + ORB, fill=FROST, outline=GOLD, width=2)
-        self.canvas.create_oval(x + 16, y + 16, x + ORB - 16, y + ORB - 16, outline=GOLD, width=2)
-        self.canvas.create_text(x + ORB / 2, y + ORB / 2, text="A", fill=GOLD_DEEP, font=(FAMILY, 16, "bold"))
-        self._hit(x, y, x + ORB, y + ORB, "summon", None)
+    def _load_wallpaper(self, width: int, height: int) -> Image.Image:
+        for candidate in WALLPAPER_CANDIDATES:
+            if candidate.is_file():
+                image = Image.open(candidate).convert("RGB")
+                return image.resize((width, height), Image.Resampling.LANCZOS)
+        image = Image.new("RGB", (width, height), "#6E8CA8")
+        return image
 
     def _draw_menu(self, preview, x: float, y: float) -> None:
-        # Soft shadow and frosted card.
-        self.canvas.create_rectangle(x + 6, y + 8, x + MENU_W + 6, y + MENU_H + 8, fill="#B7B0A2", outline="")
-        self.canvas.create_rectangle(x, y, x + MENU_W, y + MENU_H, fill=FROST, outline=SILVER, width=1)
-        self.canvas.create_rectangle(x, y, x + RAIL_W, y + MENU_H, fill=PEARL, outline="")
-        self.canvas.create_line(x + RAIL_W, y + 12, x + RAIL_W, y + MENU_H - 12, fill=LINE)
-        self.canvas.create_text(
-            x + RAIL_W / 2, y + 22, text="AIR", fill=GOLD_DEEP, font=(FAMILY, 9, "bold")
-        )
+        # Floating circles, with the desktop showing through the gap beside the panel.
         for index, (panel, label) in enumerate(RAIL_ITEMS):
-            cy = y + 62 + index * 78
+            cy = y + 46 + index * 82
             cx = x + RAIL_W / 2
             active = self.menu.panel == panel or (panel == "camera" and self.menu.camera_visible)
             fill = GOLD if active else WHITE
             outline = GOLD_DEEP if active else SILVER
             text = WHITE if active else INK
-            self.canvas.create_oval(cx - 24, cy - 24, cx + 24, cy + 24, fill=fill, outline=outline, width=2)
-            self._draw_rail_icon(panel, cx, cy - 2, text)
-            self.canvas.create_text(cx, cy + 34, text=label, fill=GOLD_DEEP if active else MUTED, font=(FAMILY, 8))
-            self._hit(cx - 28, cy - 28, cx + 28, cy + 40, "rail", panel)
+            self.canvas.create_oval(cx - 26, cy - 26, cx + 26, cy + 26, fill=fill, outline=outline, width=2)
+            self._draw_rail_icon(panel, cx, cy - 1, text)
+            self.canvas.create_rectangle(cx - 28, cy + 30, cx + 28, cy + 46, fill=FROST, outline="")
+            self.canvas.create_text(cx, cy + 38, text=label, fill=GOLD_DEEP if active else MUTED, font=(FAMILY, 8))
+            self._hit(cx - 30, cy - 30, cx + 30, cy + 48, "rail", panel)
 
-        px = x + RAIL_W
-        self._draw_panel(preview, px, y, PANEL_W, MENU_H)
+        px = x + RAIL_W + RAIL_GAP
+        self.canvas.create_rectangle(px + 5, y + 8, px + PANEL_W + 5, y + MENU_H - 4, fill="#C8C0B2", outline="")
+        self.canvas.create_rectangle(px, y, px + PANEL_W, y + MENU_H - 12, fill=FROST, outline=SILVER, width=1)
+        self._draw_panel(preview, px, y, PANEL_W, MENU_H - 12)
 
     def _draw_rail_icon(self, panel: str, cx: float, cy: float, color: str) -> None:
         if panel == "apps":
@@ -427,7 +439,10 @@ class HandMouseApp(tk.Tk):
             self.canvas.create_rectangle(cx - 11, cy - 7, cx + 1, cy + 5, outline=color, width=2)
             self.canvas.create_rectangle(cx - 1, cy - 3, cx + 11, cy + 8, outline=color, width=2)
         elif panel == "actions":
-            self.canvas.create_polygon(cx, cy - 9, cx + 7, cy + 1, cx + 2, cy + 1, cx + 4, cy + 9, cx - 6, cy - 1, cx - 1, cy - 1, fill=color, outline="")
+            self.canvas.create_polygon(
+                cx, cy - 9, cx + 7, cy + 1, cx + 2, cy + 1, cx + 4, cy + 9, cx - 6, cy - 1, cx - 1, cy - 1,
+                fill=color, outline="",
+            )
         elif panel == "camera":
             self.canvas.create_rectangle(cx - 9, cy - 5, cx + 9, cy + 6, outline=color, width=2)
             self.canvas.create_oval(cx - 3, cy - 3, cx + 3, cy + 3, outline=color, width=2)
@@ -467,7 +482,7 @@ class HandMouseApp(tk.Tk):
             self._draw_camera_panel(preview, x, y, w)
         else:
             self._draw_calibration_panel(x, y, w)
-        footer = "Swipe down  ·  F7 menu  ·  F8 pause"
+        footer = "Swipe up  ·  F7 hide  ·  F8 pause"
         self.canvas.create_text(x + w / 2, y + h - 18, text=footer, fill=MUTED, font=(FAMILY, 8))
 
     def _draw_apps_panel(self, x: float, y: float, w: float, h: float) -> None:
@@ -533,7 +548,7 @@ class HandMouseApp(tk.Tk):
             self.canvas.create_text(x + 22, y + 140 + i * 26, text=line, fill=INK, anchor="w", font=(FAMILY, 11))
         self._toggle_row(x, y + 340, w, "Touch mode", self.config_data.touch_mode, "touch")
         self._toggle_row(x, y + 382, w, "Two-finger scroll", self.config_data.scroll_enabled, "scroll")
-        self._toggle_row(x, y + 424, w, "Menu sounds", self.config_data.sound_enabled, "sound")
+        self._toggle_row(x, y + 424, w, "Sound Effects", self.config_data.sound_enabled, "sound")
 
     def _draw_displays_panel(self, preview, x: float, y: float, w: float) -> None:
         desktop = preview.desktop or self.engine.desktop
@@ -606,19 +621,20 @@ class HandMouseApp(tk.Tk):
             ("pinch", "Pinch sensitivity", self.config_data.pinch_sensitivity, 0.0, 1.0),
         )
         for i, (key, label, value, lo, hi) in enumerate(sliders):
-            top = y + 68 + i * 62
+            top = y + 64 + i * 56
             self.canvas.create_text(x + 18, top, text=f"{label}  {value:.2f}", fill=INK, anchor="w", font=(FAMILY, 10))
-            track_y = top + 24
+            track_y = top + 22
             self.canvas.create_rectangle(x + 18, track_y, x + w - 18, track_y + 8, fill=SILVER, outline="")
             frac = 0.0 if hi <= lo else (value - lo) / (hi - lo)
             knob_x = x + 18 + frac * (w - 36)
             self.canvas.create_oval(knob_x - 8, track_y - 6, knob_x + 8, track_y + 14, fill=GOLD, outline=GOLD_DEEP)
             self._hit(x + 18, track_y - 10, x + w - 18, track_y + 18, "slider", key)
-        self._toggle_row(x, y + 330, w, "Pre-pinch lock", self.config_data.pinch_lock, "pinch_lock")
+        self._toggle_row(x, y + 300, w, "Pre-pinch lock", self.config_data.pinch_lock, "pinch_lock")
+        self._toggle_row(x, y + 342, w, "Sound Effects", self.config_data.sound_enabled, "sound")
         anchor = "Palm / knuckle" if self.config_data.anchor_mode == ANCHOR_PALM else "Index fingertip"
-        self.canvas.create_rectangle(x + 18, y + 378, x + w - 18, y + 416, fill=ROW, outline=LINE)
-        self.canvas.create_text(x + 30, y + 397, text=f"Anchor  ·  {anchor}", fill=INK, anchor="w", font=(FAMILY, 11))
-        self._hit(x + 18, y + 378, x + w - 18, y + 416, "anchor", None)
+        self.canvas.create_rectangle(x + 18, y + 384, x + w - 18, y + 422, fill=ROW, outline=LINE)
+        self.canvas.create_text(x + 30, y + 403, text=f"Anchor  ·  {anchor}", fill=INK, anchor="w", font=(FAMILY, 11))
+        self._hit(x + 18, y + 384, x + w - 18, y + 422, "anchor", None)
         _ = (ANCHOR_CHOICES, ANCHOR_INDEX)
 
     def _toggle_row(self, x: float, y: float, w: float, label: str, on: bool, action: str) -> None:
@@ -635,6 +651,7 @@ class HandMouseApp(tk.Tk):
             return
         if self.camera_win.state() == "withdrawn":
             self.camera_win.deiconify()
+            self._place_menu_window()
         self.camera_canvas.delete("all")
         frame = preview.frame_bgr
         if frame is None:
@@ -694,6 +711,13 @@ class HandMouseApp(tk.Tk):
             self._queue_save()
         self._drag_slider = None
 
+    def _on_motion(self, event) -> None:
+        action, payload = self._hit_at(event.x, event.y)
+        key = (action, payload)
+        if action and key != self._hover_key:
+            self.sounds.play_hover()
+        self._hover_key = key if action else None
+
     def _on_wheel(self, event) -> None:
         if self.menu.panel != "apps":
             return
@@ -705,15 +729,9 @@ class HandMouseApp(tk.Tk):
         self._apps_scroll = max(0, self._apps_scroll + int(delta))
 
     def _apply_slider(self, key: str, canvas_x: float) -> None:
-        # Slider tracks sit in the panel; map against the current menu origin.
-        width = max(self.canvas.winfo_width(), 1)
-        if self.stage:
-            menu_x = width - MENU_W - 28
-            left = menu_x + RAIL_W + 18
-            right = menu_x + MENU_W - 18
-        else:
-            left = RAIL_W + 18
-            right = MENU_W - 18
+        menu_x, _menu_y = self._menu_origin if self.demo_backdrop else (0, 0)
+        left = menu_x + RAIL_W + RAIL_GAP + 18
+        right = menu_x + RAIL_W + RAIL_GAP + PANEL_W - 18
         frac = 0.0 if right <= left else (canvas_x - left) / (right - left)
         frac = 0.0 if frac < 0 else 1.0 if frac > 1 else frac
         if key == "margin":
@@ -728,14 +746,12 @@ class HandMouseApp(tk.Tk):
         self.engine.update_config(self.config_data)
 
     def _activate(self, action: str, payload: object) -> None:
-        if action == "summon":
-            self._summon_menu()
-            return
         if action == "rail":
             panel = str(payload)
             if panel == "close":
                 self._collapse_menu()
                 return
+            self.sounds.play("select")
             if panel == "camera":
                 self.menu.camera_visible = not self.menu.camera_visible
                 self.menu.panel = "camera"
@@ -744,24 +760,26 @@ class HandMouseApp(tk.Tk):
                 self.menu.select(panel)
             if panel == "apps":
                 self._refresh_windows(force=True)
-            if not self.stage:
-                self._place_overlay()
             return
         if action == "focus":
+            self.sounds.play("select")
             focus_window(int(payload), demo=self.demo or sys.platform != "win32", log=self.app_log)
             title = next((item.title for item in self._open_windows if item.hwnd == int(payload)), "Window")
             self._toast_msg(f"Switched to {title}")
             return
         if action == "launch":
+            self.sounds.play("select")
             launch_app(str(payload), demo=self.demo or sys.platform != "win32", log=self.app_log)
             self._toast_msg("Launching app")
             return
         if action == "unpin":
+            self.sounds.play("select")
             self.config_data.pinned_apps = remove_pinned_app(self.config_data.pinned_apps, str(payload))
             self._queue_save()
             self._toast_msg("Removed pin")
             return
         if action == "add_app":
+            self.sounds.play("select")
             self._add_app()
             return
         if action == "pause":
@@ -777,7 +795,10 @@ class HandMouseApp(tk.Tk):
             return
         if action == "sound":
             self.config_data.sound_enabled = not self.config_data.sound_enabled
+            self.sounds.set_enabled(self.config_data.sound_enabled)
             self._queue_save()
+            if self.config_data.sound_enabled:
+                self.sounds.play("select")
             return
         if action == "mirror":
             self.config_data.mirror = not self.config_data.mirror
@@ -794,6 +815,7 @@ class HandMouseApp(tk.Tk):
             self._queue_save()
             return
         if action == "toggle_camera":
+            self.sounds.play("select")
             self.menu.camera_visible = not self.menu.camera_visible
             return
         if action == "next_camera":
@@ -806,6 +828,7 @@ class HandMouseApp(tk.Tk):
             self._queue_save()
             return
         if action == "monitor_mode":
+            self.sounds.play("select")
             self.config_data.monitor_mode = str(payload)
             self._queue_save()
             return
@@ -816,15 +839,18 @@ class HandMouseApp(tk.Tk):
             if self.config_data.monitor_mode == MONITOR_SPAN:
                 self.config_data.monitor_mode = MONITOR_LOCK
             self._queue_save()
+            self.sounds.play("select")
             self._toast_msg(f"Display {index}")
             return
         if action == "action":
+            self.sounds.play("select")
             self.actions.run(str(payload))
             self._toast_msg(str(payload).replace("_", " "))
 
     def _add_app(self) -> None:
+        parent = self.overlay or self.backdrop or self
         path = filedialog.askopenfilename(
-            parent=self,
+            parent=parent,
             title="Pin an app",
             filetypes=[
                 ("Apps", "*.exe *.lnk *.bat *.cmd"),
@@ -843,11 +869,12 @@ class HandMouseApp(tk.Tk):
         if self.screenshot_path is None:
             return
         self.menu.summon()
-        self.menu.camera_visible = True
+        self.menu.camera_visible = False
+        self.camera_win.withdraw()
         self._refresh_windows(force=True)
+        self._show_menu(play_sound=False)
         preview = self.engine.snapshot()
         self._draw(preview)
-        self._draw_camera(preview)
         self.update_idletasks()
         self.update()
         path = self.screenshot_path
@@ -877,6 +904,10 @@ class HandMouseApp(tk.Tk):
             pass
         try:
             self.hotkeys.stop()
+        except Exception:
+            pass
+        try:
+            self.tray.stop()
         except Exception:
             pass
         self.engine.stop()

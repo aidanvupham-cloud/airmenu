@@ -11,10 +11,12 @@ class HotkeyListener:
         on_toggle: Callable[[], None],
         on_cycle_monitor: Callable[[], None] | None = None,
         on_summon: Callable[[], None] | None = None,
+        on_quit: Callable[[], None] | None = None,
     ) -> None:
         self._on_toggle = on_toggle
         self._on_cycle_monitor = on_cycle_monitor
         self._on_summon = on_summon
+        self._on_quit = on_quit
         self._listener = None
         self.error: str | None = None
 
@@ -35,6 +37,8 @@ class HotkeyListener:
         if self._on_summon is not None:
             bindings["<f7>"] = self._safe_summon
             bindings["<ctrl>+<shift>+a"] = self._safe_summon
+        if self._on_quit is not None:
+            bindings["<ctrl>+<shift>+q"] = self._safe_quit
 
         try:
             self._listener = keyboard.GlobalHotKeys(bindings)
@@ -70,5 +74,13 @@ class HotkeyListener:
             return
         try:
             self._on_summon()
+        except Exception:
+            pass
+
+    def _safe_quit(self) -> None:
+        if self._on_quit is None:
+            return
+        try:
+            self._on_quit()
         except Exception:
             pass

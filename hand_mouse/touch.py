@@ -98,11 +98,12 @@ class TouchScrollController:
 @dataclass
 class SwipeResult:
     summoned: bool = False
+    dismissed: bool = False
     progress: float = 0.0
 
 
 class SwipeDownSummon:
-    """Quick two-finger downward flick toggles the floating menu."""
+    """Quick two-finger flick: down summons AirMenu, up dismisses it."""
 
     def __init__(
         self,
@@ -126,26 +127,31 @@ class SwipeDownSummon:
         if landmarks is None or not two_finger_pose(landmarks):
             self._start_y = None
             self._start_t = None
-            return SwipeResult(False, 0.0)
+            return SwipeResult(False, False, 0.0)
         _x, y = two_finger_point(landmarks)
         if self._start_y is None or self._start_t is None:
             self._start_y = y
             self._start_t = timestamp
-            return SwipeResult(False, 0.0)
+            return SwipeResult(False, False, 0.0)
         travel = y - self._start_y
         elapsed = timestamp - self._start_t
-        progress = max(0.0, min(1.0, travel / max(self.min_travel, 1e-6)))
+        progress = max(0.0, min(1.0, abs(travel) / max(self.min_travel, 1e-6)))
         if timestamp < self._cooldown_until:
-            return SwipeResult(False, progress)
-        if travel >= self.min_travel and elapsed <= self.max_duration_s:
+            return SwipeResult(False, False, progress)
+        if elapsed <= self.max_duration_s and travel >= self.min_travel:
             self._cooldown_until = timestamp + self.cooldown_s
             self._start_y = y
             self._start_t = timestamp
-            return SwipeResult(True, 1.0)
+            return SwipeResult(True, False, 1.0)
+        if elapsed <= self.max_duration_s and travel <= -self.min_travel:
+            self._cooldown_until = timestamp + self.cooldown_s
+            self._start_y = y
+            self._start_t = timestamp
+            return SwipeResult(False, True, 1.0)
         if elapsed > self.max_duration_s:
             self._start_y = y
             self._start_t = timestamp
-        return SwipeResult(False, progress)
+        return SwipeResult(False, False, progress)
 
 
 class MenuState:
