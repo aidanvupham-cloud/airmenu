@@ -112,19 +112,15 @@ def _detect_windows_desktop() -> VirtualDesktop:
     from ctypes import wintypes
 
     from hand_mouse.dpi import enable_dpi_awareness
+    from hand_mouse.win32 import MONITORENUMPROC, configure_win32
 
     enable_dpi_awareness()
+    configure_win32()
     user32 = ctypes.windll.user32
 
     monitors: list[Monitor] = []
 
-    MonitorEnumProc = ctypes.WINFUNCTYPE(
-        ctypes.c_int,
-        wintypes.HMONITOR,
-        wintypes.HDC,
-        ctypes.POINTER(wintypes.RECT),
-        wintypes.LPARAM,
-    )
+    MonitorEnumProc = MONITORENUMPROC
 
     def _callback(hmonitor, _hdc, _rect, _lparam):
         class MONITORINFO(ctypes.Structure):

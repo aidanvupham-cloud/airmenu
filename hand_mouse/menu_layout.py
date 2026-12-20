@@ -103,12 +103,12 @@ def os_cursor_pos() -> tuple[int, int] | None:
         return None
     try:
         import ctypes
+        from ctypes import wintypes
 
-        class POINT(ctypes.Structure):
-            _fields_ = (("x", ctypes.c_long), ("y", ctypes.c_long))
+        from hand_mouse.win32 import user32
 
-        point = POINT()
-        if ctypes.windll.user32.GetCursorPos(ctypes.byref(point)):
+        point = wintypes.POINT()
+        if user32().GetCursorPos(ctypes.byref(point)):
             return int(point.x), int(point.y)
     except Exception:
         return None

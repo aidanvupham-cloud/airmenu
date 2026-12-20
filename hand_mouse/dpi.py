@@ -29,8 +29,11 @@ def enable_dpi_awareness() -> str:
 
     import ctypes
 
+    from hand_mouse.win32 import configure_win32
+
+    configure_win32()
     user32 = ctypes.windll.user32
-    # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 == -4
+    # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 == -4, passed as a pointer-sized HANDLE.
     try:
         if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
             _MODE = "per-monitor-v2"

@@ -18,7 +18,7 @@ class ActionLog:
 
 
 def _run_windows(action: str) -> None:
-    import ctypes
+    from hand_mouse.win32 import user32 as load_user32
 
     vk = {
         "play_pause": 0xB3,
@@ -26,7 +26,7 @@ def _run_windows(action: str) -> None:
         "vol_down": 0xAE,
         "mute": 0xAD,
     }
-    user32 = ctypes.windll.user32
+    user32 = load_user32()
     if action in vk:
         code = vk[action]
         user32.keybd_event(code, 0, 0, 0)

@@ -95,12 +95,16 @@ class Win32MouseBackend:
         from ctypes import wintypes
 
         from hand_mouse.dpi import enable_dpi_awareness
+        from hand_mouse.win32 import configure_win32
 
         enable_dpi_awareness()
+        configure_win32()
         self._ctypes = ctypes
         self._user32 = ctypes.windll.user32
 
-        ulong_ptr = ctypes.c_ulonglong if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_ulong
+        from hand_mouse.win32 import ULONG_PTR
+
+        ulong_ptr = ULONG_PTR
 
         class MOUSEINPUT(ctypes.Structure):
             _fields_ = (
@@ -180,7 +184,7 @@ class Win32MouseBackend:
         inp = self._INPUT()
         inp.type = self._INPUT_MOUSE
         inp.mi = self._MOUSEINPUT(dx, dy, data, flags, 0, 0)
-        self._user32.SendInput(1, self._ctypes.byref(inp), self._ctypes.sizeof(inp))
+        self._user32.SendInput(1, self._ctypes.byref(inp), self._ctypes.sizeof(self._INPUT))
 
 
 def create_mouse_backend(*, demo: bool = False, force_null: bool = False) -> MouseBackend:

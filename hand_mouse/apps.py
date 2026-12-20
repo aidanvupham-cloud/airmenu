@@ -264,15 +264,14 @@ def _windows_terminal_path() -> str:
 
 def _enum_windows() -> list[WindowInfo]:
     import ctypes
-    from ctypes import wintypes
 
+    from hand_mouse.win32 import WNDENUMPROC, configure_win32
+
+    configure_win32()
     user32 = ctypes.windll.user32
     results: list[WindowInfo] = []
 
     GetWindowLong = getattr(user32, "GetWindowLongPtrW", None) or user32.GetWindowLongW
-    GetWindowLong.restype = ctypes.c_ssize_t if hasattr(ctypes, "c_ssize_t") else ctypes.c_long
-
-    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
     def _callback(hwnd, _lparam):
         visible = bool(user32.IsWindowVisible(hwnd))
@@ -304,6 +303,9 @@ def _enum_windows() -> list[WindowInfo]:
 def _focus_windows_hwnd(hwnd: int) -> bool:
     import ctypes
 
+    from hand_mouse.win32 import configure_win32
+
+    configure_win32()
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
     if not user32.IsWindow(hwnd):
