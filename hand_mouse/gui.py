@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import threading
 import time
 import tkinter as tk
 from pathlib import Path
@@ -54,6 +55,7 @@ from hand_mouse.monitors import MONITOR_LOCK, MONITOR_SPAN
 from hand_mouse.mouse_backend import create_mouse_backend
 from hand_mouse.sounds import SoundPlayer
 from hand_mouse.tray import TrayIcon
+from hand_mouse.updater import project_root, run_update
 
 
 FROST = "#F7F4EE"
@@ -121,6 +123,8 @@ class HandMouseApp(tk.Tk):
         self._toast_until = 0.0
         self._cameras: list[int] = [0]
         self._last_click_events: tuple[str, ...] = ()
+        self._update_status = "Check for updates"
+        self._update_busy = False
         # Linux / demo cannot punch a real transparent hole, so they composite
         # the floating menu over a borderless wallpaper instead.
         self.demo_backdrop = bool(demo or screenshot_path or sys.platform != "win32")
@@ -635,6 +639,14 @@ class HandMouseApp(tk.Tk):
         self.canvas.create_rectangle(x + 18, y + 384, x + w - 18, y + 422, fill=ROW, outline=LINE)
         self.canvas.create_text(x + 30, y + 403, text=f"Anchor  ·  {anchor}", fill=INK, anchor="w", font=(FAMILY, 11))
         self._hit(x + 18, y + 384, x + w - 18, y + 422, "anchor", None)
+        status = self._update_status if len(self._update_status) <= 34 else self._update_status[:33] + "…"
+        self.canvas.create_text(x + 18, y + 440, text=status, fill=MUTED, anchor="w", font=(FAMILY, 9))
+        self.canvas.create_rectangle(x + 18, y + 454, x + w - 18, y + 488, fill=ROW, outline=LINE)
+        self.canvas.create_text(x + w / 2, y + 471, text="Check for Updates", fill=INK, font=(FAMILY, 11))
+        self._hit(x + 18, y + 454, x + w - 18, y + 488, "check_update", None)
+        self.canvas.create_rectangle(x + 18, y + 496, x + w - 18, y + 530, fill=ROW_ACTIVE, outline=GOLD)
+        self.canvas.create_text(x + w / 2, y + 513, text="Update Now", fill=GOLD_DEEP, font=(FAMILY, 11, "bold"))
+        self._hit(x + 18, y + 496, x + w - 18, y + 530, "apply_update", None)
         _ = (ANCHOR_CHOICES, ANCHOR_INDEX)
 
     def _toggle_row(self, x: float, y: float, w: float, label: str, on: bool, action: str) -> None:
@@ -846,6 +858,43 @@ class HandMouseApp(tk.Tk):
             self.sounds.play("select")
             self.actions.run(str(payload))
             self._toast_msg(str(payload).replace("_", " "))
+            return
+        if action == "check_update":
+            self._start_update(apply=False)
+            return
+        if action == "apply_update":
+            self._start_update(apply=True)
+            return
+
+    def _start_update(self, *, apply: bool) -> None:
+        if self._update_busy:
+            return
+        self._update_busy = True
+        self._update_status = "Updating…" if apply else "Checking…"
+        self.sounds.play("select")
+        thread = threading.Thread(
+            target=self._update_worker,
+            args=(apply,),
+            name="airmenu-updater",
+            daemon=True,
+        )
+        thread.start()
+
+    def _update_worker(self, apply: bool) -> None:
+        result = run_update(project_root(), check_only=not apply)
+        self.after(0, lambda: self._finish_update(result.message, result.status))
+
+    def _finish_update(self, message: str, status: str) -> None:
+        self._update_busy = False
+        if status == "update_available":
+            self._update_status = "Update available"
+        elif status == "up_to_date":
+            self._update_status = "Up to date"
+        elif status == "updated":
+            self._update_status = "Updated — restart to apply"
+        else:
+            self._update_status = message or "Update failed"
+        self._toast_msg(self._update_status)
 
     def _add_app(self) -> None:
         parent = self.overlay or self.backdrop or self

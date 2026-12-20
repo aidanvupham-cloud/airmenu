@@ -12,6 +12,7 @@ dist/
 build/
 *.zip
 config.json
+.airmenu_version
 models/*.task
 models/*.part
 .idea/

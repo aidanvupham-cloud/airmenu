@@ -43,7 +43,7 @@ The circular rail:
 3. Screens
 4. Quick actions
 5. Camera mini-window (hidden until tapped)
-6. Calibration, including the **Sound Effects** toggle
+6. Calibration, including **Sound Effects** and **Update Now**
 7. Hide
 
 ### Apps panel
@@ -62,10 +62,20 @@ The circular rail:
 ## Windows setup
 
 1. Install [Python 3.10–3.13](https://www.python.org/downloads/) and tick **Add python.exe to PATH**. Keep the Tcl/Tk option enabled.
-2. Unzip this project.
+2. Download or clone [github.com/aidanvupham-cloud/airmenu](https://github.com/aidanvupham-cloud/airmenu) and unzip it.
 3. Double-click `run.bat`.
 
 `run.bat` creates a local `.venv`, installs `requirements.txt`, and launches the app. On first run the official `hand_landmarker.task` model is downloaded automatically.
+
+## Updates
+
+Future updates do not need Git.
+
+- Double-click `update.bat`. It checks `aidanvupham-cloud/airmenu` on `main`, downloads the latest zip, and replaces app files while keeping `.venv`, downloaded models, and `%APPDATA%\HandMouseController\config.json`.
+- Or open AirMenu, tap **Tune**, then **Check for Updates** or **Update Now**. Restart AirMenu after a successful update.
+- `requirements.txt` is reinstalled only when that file actually changed.
+
+The updater stores the installed commit in `.airmenu_version`. Use `update.bat --force` to reinstall even when the commit already matches.
 
 Manual start:
 
