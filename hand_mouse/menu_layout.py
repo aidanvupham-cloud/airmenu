@@ -16,17 +16,42 @@ MENU_W = RAIL_W + RAIL_GAP + PANEL_W
 MENU_MARGIN = 20
 OVERLAY_ALPHA = 0.90
 TRANSPARENT_COLOR = "#010203"
+CAMERA_MINI_W = 300
+CAMERA_MINI_H = 210
+CAMERA_MINI_MARGIN = 16
 
 
-def initial_menu_state(*, demo: bool = False, screenshot: bool = False) -> MenuState:
-    """Camera stays hidden. Demo / screenshot starts with the Apps menu open."""
+def initial_menu_state(
+    *,
+    demo: bool = False,
+    screenshot: bool = False,
+    show_camera_on_start: bool = True,
+) -> MenuState:
+    """Demo / screenshot starts with the Apps menu open. Screenshots hide the camera."""
     menu = MenuState()
-    menu.camera_visible = False
+    menu.camera_visible = bool(show_camera_on_start) and not screenshot
     if demo or screenshot:
         menu.summon()
     else:
         menu.collapse()
     return menu
+
+
+def place_camera_mini(
+    monitor: Monitor,
+    *,
+    width: int = CAMERA_MINI_W,
+    height: int = CAMERA_MINI_H,
+    margin: int = CAMERA_MINI_MARGIN,
+) -> tuple[int, int]:
+    """Dock the compact hand-view in the bottom-right corner of a monitor."""
+    x = monitor.right - int(width) - int(margin)
+    y = monitor.bottom - int(height) - int(margin)
+    if x < monitor.x:
+        x = monitor.x
+    if y < monitor.y:
+        y = monitor.y
+    return int(x), int(y)
 
 
 def placement_desktop(

@@ -19,9 +19,9 @@ class HandTracker:
             base_options=mp.tasks.BaseOptions(model_asset_path=str(model_path)),
             running_mode=vision.RunningMode.VIDEO,
             num_hands=1,
-            min_hand_detection_confidence=0.72,
-            min_hand_presence_confidence=0.72,
-            min_tracking_confidence=0.72,
+            min_hand_detection_confidence=0.61,
+            min_hand_presence_confidence=0.61,
+            min_tracking_confidence=0.61,
         )
         self._landmarker = vision.HandLandmarker.create_from_options(options)
         self._last_timestamp_ms = -1

@@ -55,6 +55,21 @@ def test_startup_and_paused_engine_never_moves_or_clicks():
     assert _os_actions(mouse) == []
 
 
+def test_unpausing_link_moves_the_cursor_immediately():
+    mouse = NullMouseBackend()
+    engine = TrackingEngine(AppConfig(), demo=True, mouse=mouse)
+    engine._step(0.0)
+    assert _os_actions(mouse) == []
+    engine.set_paused(False)
+    engine._step(0.04)
+    moves = [item for item in mouse.history if item and item[0] == "move"]
+    assert moves
+    first = moves[-1]
+    engine._step(0.20)
+    later = [item for item in mouse.history if item and item[0] == "move"]
+    assert later[-1] != first
+
+
 def test_link_enable_is_required_before_demo_can_click():
     mouse = NullMouseBackend()
     engine = TrackingEngine(AppConfig(), demo=True, mouse=mouse)
@@ -236,6 +251,6 @@ def test_tracker_confidence_rejects_weak_detections():
     import inspect
 
     body = inspect.getsource(HandTracker.__init__)
-    assert "min_hand_detection_confidence=0.72" in body
-    assert "min_hand_presence_confidence=0.72" in body
-    assert "min_tracking_confidence=0.72" in body
+    assert "min_hand_detection_confidence=0.61" in body
+    assert "min_hand_presence_confidence=0.61" in body
+    assert "min_tracking_confidence=0.61" in body

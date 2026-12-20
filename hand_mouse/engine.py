@@ -36,7 +36,7 @@ from hand_mouse.monitors import (
     map_unit_to_rect,
     monitor_center,
 )
-from hand_mouse.touch import SwipeDownSummon, TouchScrollController
+from hand_mouse.touch import SwipeDownSummon, TouchScrollController, gesture_readout
 from hand_mouse.mouse_backend import MouseBackend, create_mouse_backend
 from hand_mouse.overlay import draw_preview
 from hand_mouse.smoothing import CursorSmoother
@@ -70,6 +70,7 @@ class PreviewState:
     scroll_wheel: int = 0
     swipe_summon: bool = False
     swipe_dismiss: bool = False
+    gesture_label: str = "Show your hand"
     demo: bool = False
     events: list[str] = field(default_factory=list)
 
@@ -111,6 +112,7 @@ class TrackingEngine:
         self._pinch_lock = PinchLock()
         self._scroll = TouchScrollController()
         self._swipe = SwipeDownSummon()
+        self._swipe_flash: tuple[str, float] | None = None
         self._edge_jump = EdgeJumpController()
         self._desktop_refresh_at = 0.0
         primary = self._desktop.primary_monitor()
@@ -161,6 +163,7 @@ class TrackingEngine:
                 scroll_wheel=preview.scroll_wheel,
                 swipe_summon=preview.swipe_summon,
                 swipe_dismiss=preview.swipe_dismiss,
+                gesture_label=preview.gesture_label,
                 demo=preview.demo,
                 events=list(preview.events),
             )
@@ -191,6 +194,10 @@ class TrackingEngine:
             self.mouse.release_all()
             self._smoother.reset()
             self._pinch_lock.reset()
+            self._gestures.reset()
+        else:
+            # Fresh settle after Link is enabled so a pinch held while paused
+            # cannot click the moment OS control comes back.
             self._gestures.reset()
 
     def set_overlay_guard(self, rect: tuple[int, int, int, int] | None) -> None:
@@ -295,19 +302,40 @@ class TrackingEngine:
             self.refresh_desktop()
             self._desktop_refresh_at = timestamp
 
-        gesture = self._gestures.update(timestamp, landmarks, paused=self._paused)
+        # Keep gesture HUD live while OS mouse is paused so the mini-screen
+        # can show tracking, pinch, and swipe feedback. OS events stay gated.
+        gesture = self._gestures.update(timestamp, landmarks, paused=False)
 
         scroll = self._scroll.update(
             landmarks,
             enabled=(
                 config.touch_mode
                 and config.scroll_enabled
-                and not self._paused
                 and not gesture.left_pinch
                 and not gesture.right_pinch
             ),
         )
         swipe = self._swipe.update(timestamp, landmarks)
+        if swipe.summoned:
+            self._swipe_flash = ("Swipe Down -> Menu!", timestamp + 0.9)
+        elif swipe.dismissed:
+            self._swipe_flash = ("Swipe Up -> Hide", timestamp + 0.9)
+        swipe_flash = None
+        if self._swipe_flash is not None:
+            if timestamp <= self._swipe_flash[1]:
+                swipe_flash = self._swipe_flash[0]
+            else:
+                self._swipe_flash = None
+        gesture_label = gesture_readout(
+            hand_present=gesture.hand_present,
+            left_pinch=gesture.left_pinch,
+            right_pinch=gesture.right_pinch,
+            dragging=gesture.dragging,
+            scrolling=scroll.active,
+            swipe_summon=swipe.summoned,
+            swipe_dismiss=swipe.dismissed,
+            swipe_flash=swipe_flash,
+        )
         control = self._apply_control(timestamp, landmarks, gesture, config, scrolling=scroll.active)
         if not self._paused:
             blocked = self._overlay_blocks_os_clicks(control.get("cursor"))
@@ -359,6 +387,7 @@ class TrackingEngine:
                 scroll_wheel=scroll.wheel,
                 swipe_summon=swipe.summoned,
                 swipe_dismiss=swipe.dismissed,
+                gesture_label=gesture_label,
                 demo=self.demo,
                 events=[event.value for event in gesture.events],
             )

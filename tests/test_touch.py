@@ -2,6 +2,7 @@ from tests.helpers import make_hand, with_overrides
 from hand_mouse.landmarks import (
     INDEX_PIP,
     INDEX_TIP,
+    Landmark,
     MIDDLE_PIP,
     MIDDLE_TIP,
     PINKY_PIP,
@@ -10,7 +11,14 @@ from hand_mouse.landmarks import (
     RING_TIP,
     THUMB_TIP,
 )
-from hand_mouse.touch import MenuState, SwipeDownSummon, TouchScrollController, two_finger_pose
+from hand_mouse.touch import (
+    MenuState,
+    SwipeDownSummon,
+    TouchScrollController,
+    gesture_readout,
+    swipe_pose,
+    two_finger_pose,
+)
 
 
 def _two_finger_hand(y: float = 0.45):
@@ -58,11 +66,40 @@ def test_scroll_controller_emits_wheel_and_freezes_until_release():
     assert released.wheel == 0
 
 
+def _shift_hand(hand, dy: float):
+    return [Landmark(lm.x, lm.y + dy, lm.z) for lm in hand]
+
+
 def test_swipe_down_summons_after_quick_travel():
-    swipe = SwipeDownSummon(min_travel=0.10, max_duration_s=0.40, cooldown_s=0.2)
+    swipe = SwipeDownSummon(min_travel=0.07, max_duration_s=0.58, cooldown_s=0.2)
     assert not swipe.update(0.00, _two_finger_hand(0.30)).summoned
-    result = swipe.update(0.18, _two_finger_hand(0.44))
+    result = swipe.update(0.18, _two_finger_hand(0.40))
     assert result.summoned
+
+
+def test_open_hand_downward_flick_summons_menu():
+    assert swipe_pose(make_hand())
+    assert not two_finger_pose(make_hand())
+    swipe = SwipeDownSummon()
+    assert not swipe.update(0.00, make_hand()).summoned
+    flicked = swipe.update(0.16, _shift_hand(make_hand(), 0.10))
+    assert flicked.summoned
+
+
+def test_swipe_survives_a_brief_pose_dropout():
+    swipe = SwipeDownSummon(pose_grace_s=0.12)
+    assert not swipe.update(0.00, _two_finger_hand(0.30)).summoned
+    assert not swipe.update(0.05, None).summoned
+    result = swipe.update(0.16, _two_finger_hand(0.42))
+    assert result.summoned
+
+
+def test_gesture_readout_reports_swipe_and_tracking():
+    assert gesture_readout(hand_present=True) == "Tracking"
+    assert gesture_readout(hand_present=True, left_pinch=True) == "Pinch"
+    assert gesture_readout(hand_present=True, scrolling=True) == "Scroll"
+    assert gesture_readout(hand_present=True, swipe_summon=True) == "Swipe Down -> Menu!"
+    assert gesture_readout(hand_present=False) == "Show your hand"
 
 
 def test_menu_summon_opens_apps_panel_by_default():

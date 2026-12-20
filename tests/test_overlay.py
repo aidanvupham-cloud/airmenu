@@ -1,9 +1,12 @@
 from hand_mouse.menu_layout import (
+    CAMERA_MINI_H,
+    CAMERA_MINI_W,
     MENU_H,
     MENU_W,
     geometry_string,
     initial_menu_state,
     monitor_for_point,
+    place_camera_mini,
     place_menu,
 )
 from hand_mouse.monitors import demo_virtual_desktop
@@ -11,18 +14,35 @@ from hand_mouse.touch import MenuState, SwipeDownSummon
 from tests.test_touch import _two_finger_hand
 
 
-def test_camera_starts_hidden_and_demo_summons_apps_only():
+def test_camera_starts_visible_and_demo_summons_apps_only():
     live = initial_menu_state(demo=False, screenshot=False)
     assert live.open is False
-    assert live.camera_visible is False
+    assert live.camera_visible is True
+    hidden = initial_menu_state(demo=False, screenshot=False, show_camera_on_start=False)
+    assert hidden.camera_visible is False
     demo = initial_menu_state(demo=True, screenshot=False)
     assert demo.open is True
     assert demo.panel == "apps"
-    assert demo.camera_visible is False
+    assert demo.camera_visible is True
     shot = initial_menu_state(demo=True, screenshot=True)
     assert shot.camera_visible is False
     menu = MenuState()
     assert menu.camera_visible is False
+    menu.camera_visible = True
+    menu.camera_visible = False
+    assert menu.camera_visible is False
+
+
+def test_camera_mini_docks_bottom_right_of_primary_monitor():
+    desktop = demo_virtual_desktop()
+    primary = desktop.primary_monitor()
+    x, y = place_camera_mini(primary)
+    assert x + CAMERA_MINI_W <= primary.right
+    assert y + CAMERA_MINI_H <= primary.bottom
+    assert x >= primary.x
+    assert y >= primary.y
+    assert primary.right - (x + CAMERA_MINI_W) <= 20
+    assert primary.bottom - (y + CAMERA_MINI_H) <= 20
 
 
 def test_menu_placement_stays_on_monitor_1_and_monitor_2():

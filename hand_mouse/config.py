@@ -35,6 +35,7 @@ class AppConfig:
     touch_mode: bool = True
     scroll_enabled: bool = True
     sound_enabled: bool = True
+    show_camera_on_start: bool = True
     pinned_apps: list = field(default_factory=default_pinned_apps)
 
     def clamp(self) -> "AppConfig":
@@ -53,6 +54,7 @@ class AppConfig:
         self.touch_mode = bool(self.touch_mode)
         self.scroll_enabled = bool(self.scroll_enabled)
         self.sound_enabled = bool(self.sound_enabled)
+        self.show_camera_on_start = bool(self.show_camera_on_start)
         self.pinned_apps = sanitize_pinned_apps(self.pinned_apps)
         return self
 

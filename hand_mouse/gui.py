@@ -37,6 +37,8 @@ from hand_mouse.engine import TrackingEngine
 from hand_mouse.hotkeys import HotkeyListener
 from hand_mouse.landmarks import ANCHOR_INDEX, ANCHOR_PALM
 from hand_mouse.menu_layout import (
+    CAMERA_MINI_H,
+    CAMERA_MINI_W,
     MENU_H,
     MENU_W,
     OVERLAY_ALPHA,
@@ -48,6 +50,7 @@ from hand_mouse.menu_layout import (
     initial_menu_state,
     monitor_for_point,
     os_cursor_pos,
+    place_camera_mini,
     place_menu,
     placement_desktop,
 )
@@ -113,7 +116,13 @@ class HandMouseApp(tk.Tk):
         self._drag_slider: str | None = None
         self._hover_key: tuple | None = None
         self._menu_origin = (0, 0)
-        self.menu = initial_menu_state(demo=demo, screenshot=screenshot_path is not None)
+        self.menu = initial_menu_state(
+            demo=demo,
+            screenshot=screenshot_path is not None,
+            show_camera_on_start=self.config_data.show_camera_on_start,
+        )
+        self._camera_user_moved = False
+        self._camera_drag: tuple[int, int] | None = None
         self.actions = ActionLog()
         self.app_log = AppActionLog()
         self._open_windows = []
@@ -164,6 +173,8 @@ class HandMouseApp(tk.Tk):
         self.tray.start()
         if self.menu.open:
             self._show_menu(play_sound=False)
+        if self.menu.camera_visible:
+            self._show_camera()
         self.after(30, self._tick)
         if self.screenshot_path is not None:
             self.after(int(self.screenshot_delay * 1000), self._capture_screenshot)
@@ -214,16 +225,7 @@ class HandMouseApp(tk.Tk):
             self.overlay.bind("<Escape>", lambda _e: self._collapse_menu())
             self.overlay.withdraw()
 
-        self.camera_win = tk.Toplevel(self)
-        self.camera_win.title("AirMenu Camera")
-        self.camera_win.configure(bg=FROST)
-        self.camera_win.attributes("-topmost", True)
-        self.camera_win.protocol("WM_DELETE_WINDOW", self._hide_camera)
-        self.camera_canvas = tk.Canvas(
-            self.camera_win, width=320, height=214, bg="#2A2723", highlightthickness=0, bd=0
-        )
-        self.camera_canvas.pack(padx=8, pady=8)
-        self.camera_win.withdraw()
+        self._build_camera_mini()
 
     def _bind_canvas(self, canvas: tk.Canvas) -> None:
         canvas.bind("<Button-1>", self._on_down)
@@ -234,9 +236,132 @@ class HandMouseApp(tk.Tk):
         canvas.bind("<Button-4>", lambda e: self._scroll_apps(-1))
         canvas.bind("<Button-5>", lambda e: self._scroll_apps(1))
 
+    def _build_camera_mini(self) -> None:
+        self.camera_win = tk.Toplevel(self)
+        self.camera_win.title("AirMenu Camera")
+        self.camera_win.configure(bg=FROST, highlightbackground=GOLD, highlightthickness=1)
+        self.camera_win.attributes("-topmost", True)
+        self.camera_win.overrideredirect(True)
+        self.camera_win.protocol("WM_DELETE_WINDOW", self._hide_camera)
+        self.camera_win.bind("<F7>", lambda _e: self._toggle_menu())
+        self.camera_win.bind("<F8>", lambda _e: self._toggle_pause())
+        self.camera_win.bind("<Escape>", lambda _e: self._hide_camera())
+
+        top = tk.Frame(self.camera_win, bg=PEARL, height=28)
+        top.pack(fill="x")
+        top.pack_propagate(False)
+        self.camera_lock = tk.Label(
+            top, text="NO HAND", bg=PEARL, fg=INK, font=(FAMILY, 8, "bold"), anchor="w"
+        )
+        self.camera_lock.pack(side="left", padx=8)
+        hide = tk.Label(top, text="×", bg=PEARL, fg=DANGER, font=(FAMILY, 12, "bold"), cursor="hand2")
+        hide.pack(side="right", padx=8)
+        hide.bind("<Button-1>", lambda _e: self._hide_camera())
+        for widget in (top, self.camera_lock):
+            widget.bind("<ButtonPress-1>", self._camera_drag_start)
+            widget.bind("<B1-Motion>", self._camera_drag_move)
+            widget.bind("<ButtonRelease-1>", self._camera_drag_end)
+
+        self.camera_canvas = tk.Canvas(
+            self.camera_win,
+            width=CAMERA_MINI_W,
+            height=118,
+            bg="#2A2723",
+            highlightthickness=0,
+            bd=0,
+        )
+        self.camera_canvas.pack(fill="both", expand=True)
+
+        bottom = tk.Frame(self.camera_win, bg=FROST, height=64)
+        bottom.pack(fill="x")
+        bottom.pack_propagate(False)
+        self.camera_gesture = tk.Label(
+            bottom, text="Show your hand", bg=FROST, fg=GOLD_DEEP, font=(FAMILY, 8, "bold"), anchor="w"
+        )
+        self.camera_gesture.pack(fill="x", padx=8, pady=(4, 2))
+        buttons = tk.Frame(bottom, bg=FROST)
+        buttons.pack(fill="x", padx=6, pady=(0, 6))
+        self.camera_mouse_btn = tk.Button(
+            buttons,
+            text="OS Mouse: PAUSED (F8)",
+            command=self._toggle_pause,
+            bg=GOLD,
+            fg=WHITE,
+            activebackground=GOLD_DEEP,
+            activeforeground=WHITE,
+            relief="flat",
+            bd=0,
+            font=(FAMILY, 8, "bold"),
+            cursor="hand2",
+        )
+        self.camera_mouse_btn.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        self.camera_menu_btn = tk.Button(
+            buttons,
+            text="Menu (F7)",
+            command=self._toggle_menu,
+            bg=WHITE,
+            fg=INK,
+            activebackground=ROW_ACTIVE,
+            relief="flat",
+            bd=0,
+            font=(FAMILY, 8, "bold"),
+            cursor="hand2",
+        )
+        self.camera_menu_btn.pack(side="left", fill="x", expand=True)
+        self.camera_win.geometry(geometry_string(CAMERA_MINI_W, CAMERA_MINI_H, 40, 40))
+        self.camera_win.withdraw()
+
+    def _camera_drag_start(self, event) -> None:
+        self._camera_drag = (event.x_root - self.camera_win.winfo_x(), event.y_root - self.camera_win.winfo_y())
+
+    def _camera_drag_move(self, event) -> None:
+        if self._camera_drag is None:
+            return
+        x = event.x_root - self._camera_drag[0]
+        y = event.y_root - self._camera_drag[1]
+        self.camera_win.geometry(geometry_string(CAMERA_MINI_W, CAMERA_MINI_H, x, y))
+        self._camera_user_moved = True
+
+    def _camera_drag_end(self, _event) -> None:
+        self._camera_drag = None
+
+    def _persist_camera_visibility(self) -> None:
+        self.config_data.show_camera_on_start = bool(self.menu.camera_visible)
+        self._queue_save()
+
+    def _show_camera(self) -> None:
+        self.menu.camera_visible = True
+        if not self._camera_user_moved:
+            self._place_camera_window()
+        self.camera_win.deiconify()
+        self.camera_win.lift()
+        self.camera_win.attributes("-topmost", True)
+
     def _hide_camera(self) -> None:
         self.menu.camera_visible = False
         self.camera_win.withdraw()
+        self._persist_camera_visibility()
+
+    def _toggle_camera(self) -> None:
+        if self.menu.camera_visible:
+            self._hide_camera()
+        else:
+            self._show_camera()
+            self._persist_camera_visibility()
+
+    def _place_camera_window(self) -> None:
+        preview = self.engine.snapshot()
+        screen_w = max(self.winfo_screenwidth(), 800)
+        screen_h = max(self.winfo_screenheight(), 600)
+        desktop = placement_desktop(
+            preview.desktop or self.engine.desktop,
+            demo=self.demo_backdrop,
+            screen_w=screen_w,
+            screen_h=screen_h,
+        )
+        monitor = desktop.primary_monitor()
+        x, y = place_camera_mini(monitor)
+        self.camera_win.geometry(geometry_string(CAMERA_MINI_W, CAMERA_MINI_H, x, y))
 
     def _hotkey_toggle(self) -> None:
         self.after(0, self._toggle_pause)
@@ -323,10 +448,6 @@ class HandMouseApp(tk.Tk):
         self._menu_origin = (x, y)
         if self.overlay is not None:
             self.overlay.geometry(geometry_string(MENU_W, MENU_H, x, y))
-        if self.camera_win.state() != "withdrawn":
-            cam_x = monitor.x + 24
-            cam_y = monitor.bottom - 260
-            self.camera_win.geometry(geometry_string(336, 230, cam_x, cam_y))
 
     def _overlay_screen_rect(self) -> tuple[int, int, int, int] | None:
         if not self.menu.open:
@@ -709,15 +830,30 @@ class HandMouseApp(tk.Tk):
                 self.camera_win.withdraw()
             return
         if self.camera_win.state() == "withdrawn":
-            self.camera_win.deiconify()
-            self._place_menu_window()
+            self._show_camera()
+        lock = "HAND LOCKED" if preview.hand_present else "NO HAND"
+        cam = f"Cam {self.config_data.camera_index}"
+        if preview.error:
+            lock = "NO HAND"
+            cam = preview.error
+        elif preview.model_status and preview.model_status not in {"Idle", "Hand tracking model ready", "Demo feed — synthetic hand"}:
+            cam = preview.model_status
+        self.camera_lock.configure(text=f"{lock}  ·  {cam}")
+        self.camera_gesture.configure(text=preview.gesture_label or preview.status)
+        if preview.os_paused:
+            self.camera_mouse_btn.configure(text="OS Mouse: PAUSED (F8)", bg=GOLD, fg=WHITE)
+        else:
+            self.camera_mouse_btn.configure(text="OS Mouse: LIVE", bg=WHITE, fg=INK)
         self.camera_canvas.delete("all")
         frame = preview.frame_bgr
+        width = max(self.camera_canvas.winfo_width(), CAMERA_MINI_W)
+        height = max(self.camera_canvas.winfo_height(), 118)
         if frame is None:
-            self.camera_canvas.create_text(160, 107, text="Starting camera…", fill=WHITE, font=(FAMILY, 11))
+            message = preview.error or "Starting camera…"
+            self.camera_canvas.create_text(width / 2, height / 2, text=message, fill=WHITE, font=(FAMILY, 10))
             return
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        image = Image.fromarray(rgb).resize((320, 214))
+        image = Image.fromarray(rgb).resize((width, height))
         self._camera_photo = ImageTk.PhotoImage(image)
         self.camera_canvas.create_image(0, 0, image=self._camera_photo, anchor="nw")
 
@@ -812,7 +948,7 @@ class HandMouseApp(tk.Tk):
                 return
             self.sounds.play("select")
             if panel == "camera":
-                self.menu.camera_visible = not self.menu.camera_visible
+                self._toggle_camera()
                 self.menu.panel = "camera"
                 self.menu.open = True
             else:
@@ -875,7 +1011,7 @@ class HandMouseApp(tk.Tk):
             return
         if action == "toggle_camera":
             self.sounds.play("select")
-            self.menu.camera_visible = not self.menu.camera_visible
+            self._toggle_camera()
             return
         if action == "next_camera":
             self._cameras = list_cameras() or [0]

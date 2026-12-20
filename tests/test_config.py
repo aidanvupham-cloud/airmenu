@@ -25,6 +25,7 @@ def test_round_trip_save_and_load(tmp_path: Path):
         monitor_mode="span",
         locked_monitor=2,
         calibration_open=True,
+        show_camera_on_start=False,
     )
     save_config(original, path)
     loaded = load_config(path)
@@ -39,6 +40,7 @@ def test_round_trip_save_and_load(tmp_path: Path):
     assert loaded.monitor_mode == "span"
     assert loaded.locked_monitor == 2
     assert loaded.calibration_open is True
+    assert loaded.show_camera_on_start is False
 
 
 def test_corrupt_config_falls_back_to_defaults(tmp_path: Path):
@@ -73,6 +75,7 @@ def test_new_settings_default_to_anti_drift_and_edge_jump():
     assert cfg.anchor_mode == "palm"
     assert cfg.pinch_lock is True
     assert cfg.monitor_mode == "edge_jump"
+    assert cfg.show_camera_on_start is True
 
 
 def test_invalid_anchor_and_monitor_modes_are_clamped(tmp_path: Path):

@@ -2,7 +2,7 @@
 
 Local Windows desktop app that moves and clicks the mouse from a regular webcam using real-time hand tracking. This is a native desktop program, not a web app.
 
-The interface is **AirMenu**: a transparent floating rail of frosted circles with a silver / amber-gold slide-out. The app stays in the background with no big window. Summon the menu from anywhere and the **Apps** panel opens first. The camera preview stays hidden until you tap **Cam**.
+The interface is **AirMenu**: a transparent floating rail of frosted circles with a silver / amber-gold slide-out. A compact hand-view mini-screen opens in the bottom-right corner on startup so you can see tracking immediately. Summon the menu from anywhere and the **Apps** panel opens first.
 
 ## What it does
 
@@ -26,8 +26,8 @@ The interface is **AirMenu**: a transparent floating rail of frosted circles wit
 | Double click | Two quick thumb + index pinches |
 | Right click | Thumb + middle finger pinch |
 | Scroll | Two-finger vertical slide (touch mode) |
-| Summon AirMenu | Two-finger swipe down, `F7`, or `Ctrl+Shift+A` |
-| Hide AirMenu | Two-finger swipe up, **Hide**, or `F7` |
+| Summon AirMenu | Downward flick with two fingers or an open hand, `F7`, or `Ctrl+Shift+A` |
+| Hide AirMenu | Upward flick, **Hide**, or `F7` |
 | Pause / resume OS mouse | AirMenu **Link**, `Ctrl+Shift+Space`, or `F8` (starts paused) |
 | Cycle monitors | `F9` or `Ctrl+Shift+M` |
 | Quit | Tray icon, or `Ctrl+Shift+Q` |
@@ -44,7 +44,7 @@ The circular rail:
 2. Link / Control
 3. Screens
 4. Quick actions
-5. Camera mini-window (hidden until tapped)
+5. Camera mini-window (shown on startup; **Cam** or **×** toggles it)
 6. Calibration, including **Sound Effects** and **Update Now**
 7. Hide
 
@@ -105,6 +105,7 @@ AirMenu stores these in `%APPDATA%\HandMouseController\config.json`:
 - Monitor mode and locked display
 - Touch mode and two-finger scroll
 - Sound Effects
+- Show camera on start
 - Active zone margin
 - Smoothing
 - Dead zone
