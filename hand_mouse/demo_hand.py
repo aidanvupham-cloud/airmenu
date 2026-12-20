@@ -75,10 +75,16 @@ class DemoHandSource:
         for index, (hx, hy) in enumerate(_BASE_HAND):
             x = cx + hx * scale
             y = cy + hy * scale
-            if (left_pinch or drag_hold) and index == 4:
-                ix, iy = _BASE_HAND[8]
-                x = cx + (hx * 0.12 + ix * 0.88) * scale
-                y = cy + (hy * 0.12 + iy * 0.88) * scale
+            if (left_pinch or drag_hold) and index in {4, 6, 7, 8}:
+                # Meet at one pinch point. The index curls down; the palm stays put.
+                pinch_x, pinch_y = -0.20, -0.38
+                if index == 4:
+                    x = cx + pinch_x * scale
+                    y = cy + pinch_y * scale
+                else:
+                    curl = {6: 0.40, 7: 0.70, 8: 1.0}[index]
+                    x = cx + (hx * (1.0 - curl) + pinch_x * curl) * scale
+                    y = cy + (hy * (1.0 - curl) + pinch_y * curl) * scale
             if right_pinch and index == 4:
                 mx, my = _BASE_HAND[12]
                 x = cx + mx * scale

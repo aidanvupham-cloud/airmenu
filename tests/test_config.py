@@ -20,6 +20,11 @@ def test_round_trip_save_and_load(tmp_path: Path):
         dead_zone=0.18,
         pinch_sensitivity=0.83,
         start_paused=True,
+        anchor_mode="index",
+        pinch_lock=False,
+        monitor_mode="span",
+        locked_monitor=2,
+        calibration_open=True,
     )
     save_config(original, path)
     loaded = load_config(path)
@@ -29,6 +34,11 @@ def test_round_trip_save_and_load(tmp_path: Path):
     assert abs(loaded.smoothing - 0.71) < 1e-9
     assert abs(loaded.dead_zone - 0.18) < 1e-9
     assert abs(loaded.pinch_sensitivity - 0.83) < 1e-9
+    assert loaded.anchor_mode == "index"
+    assert loaded.pinch_lock is False
+    assert loaded.monitor_mode == "span"
+    assert loaded.locked_monitor == 2
+    assert loaded.calibration_open is True
 
 
 def test_corrupt_config_falls_back_to_defaults(tmp_path: Path):
@@ -56,3 +66,22 @@ def test_out_of_range_values_are_clamped(tmp_path: Path):
 def test_dead_zone_pixels_scale_with_slider():
     cfg = AppConfig(dead_zone=0.5)
     assert cfg.dead_zone_pixels(1920) == 14.0
+
+
+def test_new_settings_default_to_anti_drift_and_edge_jump():
+    cfg = AppConfig()
+    assert cfg.anchor_mode == "palm"
+    assert cfg.pinch_lock is True
+    assert cfg.monitor_mode == "edge_jump"
+
+
+def test_invalid_anchor_and_monitor_modes_are_clamped(tmp_path: Path):
+    path = tmp_path / "config.json"
+    path.write_text(
+        '{"anchor_mode": "wrist", "monitor_mode": "teleport", "locked_monitor": 0, "pinch_lock": true}',
+        encoding="utf-8",
+    )
+    cfg = load_config(path)
+    assert cfg.anchor_mode == "palm"
+    assert cfg.monitor_mode == "edge_jump"
+    assert cfg.locked_monitor == 1

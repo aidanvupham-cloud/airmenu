@@ -29,6 +29,12 @@ PINKY_PIP = 18
 PINKY_DIP = 19
 PINKY_TIP = 20
 
+PALM_IDS = (WRIST, INDEX_MCP, MIDDLE_MCP, RING_MCP, PINKY_MCP)
+
+ANCHOR_PALM = "palm"
+ANCHOR_INDEX = "index"
+ANCHOR_MODES = (ANCHOR_PALM, ANCHOR_INDEX)
+
 HAND_CONNECTIONS: tuple[tuple[int, int], ...] = (
     (0, 1),
     (1, 2),
@@ -91,7 +97,36 @@ def pinch_ratio(landmarks: Sequence[Landmark], tip_a: int, tip_b: int) -> float:
     return distance(landmarks[tip_a], landmarks[tip_b]) / hand_scale(landmarks)
 
 
-def pointer_point(landmarks: Sequence[Landmark], pinching: bool) -> tuple[float, float]:
-    """Index fingertip while pointing; index knuckle while pinching so clicks stay put."""
-    landmark = landmarks[INDEX_MCP] if pinching else landmarks[INDEX_TIP]
-    return landmark.x, landmark.y
+def palm_center(landmarks: Sequence[Landmark]) -> tuple[float, float]:
+    """Weighted palm / knuckle center that stays put while fingers curl to pinch."""
+    weights = {
+        WRIST: 0.18,
+        INDEX_MCP: 0.34,
+        MIDDLE_MCP: 0.22,
+        RING_MCP: 0.14,
+        PINKY_MCP: 0.12,
+    }
+    total = sum(weights.values())
+    x = sum(landmarks[index].x * weight for index, weight in weights.items()) / total
+    y = sum(landmarks[index].y * weight for index, weight in weights.items()) / total
+    return x, y
+
+
+def pointer_point(
+    landmarks: Sequence[Landmark],
+    *,
+    anchor_mode: str = ANCHOR_PALM,
+    pinching: bool = False,
+) -> tuple[float, float]:
+    """Return the cursor anchor.
+
+    Palm / knuckle is the default so bending the index finger into a pinch
+    does not pull the cursor down. Index fingertip remains available.
+    ``pinching`` is accepted for older callers and does not change the palm
+    anchor; fingertip mode still uses the index tip.
+    """
+    _ = pinching
+    if anchor_mode == ANCHOR_INDEX:
+        landmark = landmarks[INDEX_TIP]
+        return landmark.x, landmark.y
+    return palm_center(landmarks)

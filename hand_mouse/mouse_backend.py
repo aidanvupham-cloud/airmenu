@@ -6,9 +6,19 @@ import sys
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from hand_mouse.monitors import (
+    Monitor,
+    VirtualDesktop,
+    demo_virtual_desktop,
+    detect_virtual_desktop,
+    normalize_virtual,
+)
+
 
 class MouseBackend(Protocol):
     def screen_size(self) -> tuple[int, int]: ...
+
+    def virtual_desktop(self) -> VirtualDesktop: ...
 
     def move(self, x: int, y: int) -> None: ...
 
@@ -31,9 +41,20 @@ class NullMouseBackend:
     y: int = 0
     buttons_down: set[str] = field(default_factory=set)
     history: list[tuple] = field(default_factory=list)
+    desktop: VirtualDesktop | None = None
+
+    def __post_init__(self) -> None:
+        if self.desktop is None:
+            monitor = Monitor(1, 0, 0, self.width, self.height, True, "MON 1")
+            self.desktop = VirtualDesktop(0, 0, self.width, self.height, [monitor])
 
     def screen_size(self) -> tuple[int, int]:
-        return self.width, self.height
+        desktop = self.virtual_desktop()
+        return desktop.width, desktop.height
+
+    def virtual_desktop(self) -> VirtualDesktop:
+        assert self.desktop is not None
+        return self.desktop
 
     def move(self, x: int, y: int) -> None:
         self.x = int(x)
@@ -60,7 +81,7 @@ class NullMouseBackend:
 
 
 class Win32MouseBackend:
-    """Low-latency absolute mouse control through user32 SendInput."""
+    """Low-latency absolute mouse control across the full virtual desktop."""
 
     def __init__(self) -> None:
         if sys.platform != "win32":
@@ -101,17 +122,20 @@ class Win32MouseBackend:
         self._ABSOLUTE = 0x8000
         self._VIRTUALDESK = 0x4000
         self._buttons_down: set[str] = set()
+        self._desktop = detect_virtual_desktop(demo=False)
 
     def screen_size(self) -> tuple[int, int]:
-        width = int(self._user32.GetSystemMetrics(0))
-        height = int(self._user32.GetSystemMetrics(1))
-        return max(width, 1), max(height, 1)
+        desktop = self.virtual_desktop()
+        return desktop.width, desktop.height
+
+    def virtual_desktop(self) -> VirtualDesktop:
+        self._desktop = detect_virtual_desktop(demo=False)
+        return self._desktop
 
     def move(self, x: int, y: int) -> None:
-        width, height = self.screen_size()
-        abs_x = int(round(int(x) * 65535 / max(width - 1, 1)))
-        abs_y = int(round(int(y) * 65535 / max(height - 1, 1)))
-        self._send(abs_x, abs_y, self._MOVE | self._ABSOLUTE)
+        desktop = self._desktop
+        abs_x, abs_y = normalize_virtual(int(x), int(y), desktop)
+        self._send(abs_x, abs_y, self._MOVE | self._ABSOLUTE | self._VIRTUALDESK)
 
     def button_down(self, button: str) -> None:
         flag = self._LEFTDOWN if button == "left" else self._RIGHTDOWN
@@ -144,6 +168,8 @@ class Win32MouseBackend:
 
 
 def create_mouse_backend(*, demo: bool = False, force_null: bool = False) -> MouseBackend:
-    if demo or force_null or sys.platform != "win32":
-        return NullMouseBackend()
+    if demo:
+        return NullMouseBackend(desktop=demo_virtual_desktop())
+    if force_null or sys.platform != "win32":
+        return NullMouseBackend(desktop=detect_virtual_desktop(demo=False))
     return Win32MouseBackend()

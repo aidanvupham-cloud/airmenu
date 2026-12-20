@@ -10,6 +10,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from hand_mouse.landmarks import ANCHOR_INDEX, ANCHOR_MODES, ANCHOR_PALM
+from hand_mouse.monitors import MONITOR_EDGE_JUMP, MONITOR_LOCK, MONITOR_MODES, MONITOR_SPAN
+
 
 APP_DIR_NAME = "HandMouseController"
 
@@ -23,6 +26,11 @@ class AppConfig:
     dead_zone: float = 0.35
     pinch_sensitivity: float = 0.55
     start_paused: bool = True
+    anchor_mode: str = ANCHOR_PALM
+    pinch_lock: bool = True
+    monitor_mode: str = MONITOR_EDGE_JUMP
+    locked_monitor: int = 1
+    calibration_open: bool = False
 
     def clamp(self) -> "AppConfig":
         self.camera_index = max(int(self.camera_index), 0)
@@ -32,6 +40,11 @@ class AppConfig:
         self.dead_zone = _clamp(self.dead_zone, 0.0, 1.0)
         self.pinch_sensitivity = _clamp(self.pinch_sensitivity, 0.0, 1.0)
         self.start_paused = bool(self.start_paused)
+        self.anchor_mode = self.anchor_mode if self.anchor_mode in ANCHOR_MODES else ANCHOR_PALM
+        self.pinch_lock = bool(self.pinch_lock)
+        self.monitor_mode = self.monitor_mode if self.monitor_mode in MONITOR_MODES else MONITOR_EDGE_JUMP
+        self.locked_monitor = max(int(self.locked_monitor), 1)
+        self.calibration_open = bool(self.calibration_open)
         return self
 
     def dead_zone_pixels(self, screen_width: int) -> float:
@@ -105,3 +118,16 @@ def merge_config(base: AppConfig, **overrides: Any) -> AppConfig:
     data = deepcopy(base.to_dict())
     data.update({k: v for k, v in overrides.items() if v is not None})
     return AppConfig(**data).clamp()
+
+
+# Re-export mode constants for GUI callers.
+ANCHOR_CHOICES = (
+    (ANCHOR_PALM, "Palm / Knuckle (anti-drift)"),
+    (ANCHOR_INDEX, "Index fingertip"),
+)
+MONITOR_CHOICES = (
+    (MONITOR_EDGE_JUMP, "Edge Jump"),
+    (MONITOR_SPAN, "Span All Monitors"),
+    (MONITOR_LOCK, "Lock to Display"),
+)
+_ = (MONITOR_LOCK, MONITOR_SPAN)

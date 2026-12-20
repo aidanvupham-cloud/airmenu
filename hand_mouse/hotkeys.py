@@ -6,8 +6,13 @@ from typing import Callable
 
 
 class HotkeyListener:
-    def __init__(self, on_toggle: Callable[[], None]) -> None:
+    def __init__(
+        self,
+        on_toggle: Callable[[], None],
+        on_cycle_monitor: Callable[[], None] | None = None,
+    ) -> None:
         self._on_toggle = on_toggle
+        self._on_cycle_monitor = on_cycle_monitor
         self._listener = None
         self.error: str | None = None
 
@@ -18,13 +23,16 @@ class HotkeyListener:
             self.error = f"Hotkeys unavailable: {exc}"
             return
 
+        bindings = {
+            "<ctrl>+<shift>+<space>": self._safe_toggle,
+            "<f8>": self._safe_toggle,
+        }
+        if self._on_cycle_monitor is not None:
+            bindings["<f9>"] = self._safe_cycle
+            bindings["<ctrl>+<shift>+m"] = self._safe_cycle
+
         try:
-            self._listener = keyboard.GlobalHotKeys(
-                {
-                    "<ctrl>+<shift>+<space>": self._safe_toggle,
-                    "<f8>": self._safe_toggle,
-                }
-            )
+            self._listener = keyboard.GlobalHotKeys(bindings)
             self._listener.start()
         except Exception as exc:
             self.error = f"Hotkeys unavailable: {exc}"
@@ -41,5 +49,13 @@ class HotkeyListener:
     def _safe_toggle(self) -> None:
         try:
             self._on_toggle()
+        except Exception:
+            pass
+
+    def _safe_cycle(self) -> None:
+        if self._on_cycle_monitor is None:
+            return
+        try:
+            self._on_cycle_monitor()
         except Exception:
             pass

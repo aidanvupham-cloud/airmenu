@@ -4,24 +4,32 @@ Local Windows desktop app that moves and clicks the mouse from a regular webcam 
 
 ## What it does
 
-- Tracks one hand with MediaPipe Tasks `HandLandmarker` and maps the index finger to the Windows cursor.
+- Tracks one hand with MediaPipe Tasks `HandLandmarker`.
+- Defaults to a stable palm / knuckle cursor anchor so curling into a pinch does not pull the cursor down.
+- Freezes the cursor as a pinch approaches, then unlocks on release or when a drag starts moving.
 - Smooths motion with a One Euro Filter and a dead zone so hovering stays steady.
-- Uses an adjustable active tracking box so comfortable hand motion reaches every screen edge.
-- Mirrors the camera by default, with a toggle.
-- Starts **paused** so the mouse is never taken over until you press Start.
+- Supports multi-monitor Windows desktops, including displays at negative X/Y.
+- Starts with OS mouse control **paused**. The holographic HUD still tracks the hand.
 
 ## Gestures
 
 | Action | Gesture |
 | --- | --- |
-| Move cursor | Point with the index finger |
+| Move cursor | Move the palm / index knuckle |
 | Left click | Thumb + index pinch, then release |
 | Click and drag | Hold the thumb + index pinch, move, then release |
 | Double click | Two quick thumb + index pinches |
 | Right click | Thumb + middle finger pinch |
-| Pause / resume | **Start/Pause** button, `Ctrl+Shift+Space`, or `F8` |
+| Pause / resume OS mouse | **Engage OS Link**, `Ctrl+Shift+Space`, or `F8` |
+| Cycle monitors | `F9` or `Ctrl+Shift+M` |
 
-If the hand leaves the frame or tracking is paused, any held mouse button is released automatically.
+If the hand leaves the frame or OS control is paused, any held mouse button is released automatically.
+
+## Monitor modes
+
+- **Edge Jump** (default with 2+ displays): full precision on one monitor. Hold the hand at a shared edge for about 0.3s to warp to the neighbor.
+- **Span All Monitors**: one sweep crosses the whole virtual desktop.
+- **Lock to Display N**: click a `MON` tile to stay on that screen.
 
 ## Windows setup
 
@@ -40,7 +48,7 @@ python -m pip install -r requirements.txt
 python -m hand_mouse
 ```
 
-Demo mode (no webcam, synthetic hand, mouse is not moved):
+Demo mode (synthetic hand, simulated dual monitors, mouse is not moved):
 
 ```bat
 python -m hand_mouse --demo
@@ -48,10 +56,13 @@ python -m hand_mouse --demo
 
 ## Settings
 
-The right-hand panel stores these in `%APPDATA%\HandMouseController\config.json`:
+Calibration HUD stores these in `%APPDATA%\HandMouseController\config.json`:
 
 - Camera selector
 - Mirror toggle
+- Cursor anchor (`palm` or `index`)
+- Pre-pinch lock
+- Monitor mode and locked display
 - Active zone margin
 - Smoothing
 - Dead zone

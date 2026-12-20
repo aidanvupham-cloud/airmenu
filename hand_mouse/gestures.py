@@ -62,6 +62,9 @@ class GestureResult:
     dragging: bool = False
     cursor_frozen: bool = False
     hand_present: bool = False
+    left_ratio: float = 1.0
+    right_ratio: float = 1.0
+    approaching: bool = False
 
 
 class GestureStateMachine:
@@ -140,6 +143,7 @@ class GestureStateMachine:
         left_ratio = pinch_ratio(landmarks, THUMB_TIP, INDEX_TIP)
         right_ratio = pinch_ratio(landmarks, THUMB_TIP, MIDDLE_TIP)
         prefer_right = right_ratio + 0.02 < left_ratio
+        approaching = (not prefer_right) and left_ratio < (self.config.pinch_on + 0.16)
 
         left_now = self._hysteresis(
             self._left_pinched,
@@ -195,6 +199,9 @@ class GestureStateMachine:
             dragging=self._dragging,
             cursor_frozen=self._left_pinched and not self._dragging,
             hand_present=True,
+            left_ratio=left_ratio,
+            right_ratio=right_ratio,
+            approaching=approaching or self._left_pinched,
         )
 
     def _hysteresis(self, currently_on: bool, ratio: float, *, blocked: bool) -> bool:

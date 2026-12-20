@@ -9,9 +9,11 @@ from pathlib import Path
 from typing import Callable
 
 import cv2
+import numpy as np
 
 from hand_mouse.camera import Camera
 from hand_mouse.config import AppConfig, default_model_path
+from hand_mouse.cursor_lock import PinchLock, approach_threshold
 from hand_mouse.demo_hand import DemoHandSource
 from hand_mouse.gestures import (
     GestureConfig,
@@ -21,8 +23,18 @@ from hand_mouse.gestures import (
     pinch_thresholds,
 )
 from hand_mouse.landmarks import Landmark, pointer_point
-from hand_mouse.mapping import map_to_screen
+from hand_mouse.mapping import map_normalized
 from hand_mouse.model_download import ensure_model
+from hand_mouse.monitors import (
+    MONITOR_EDGE_JUMP,
+    MONITOR_LOCK,
+    MONITOR_SPAN,
+    EdgeJumpController,
+    VirtualDesktop,
+    detect_virtual_desktop,
+    map_unit_to_desktop,
+    map_unit_to_rect,
+)
 from hand_mouse.mouse_backend import MouseBackend, create_mouse_backend
 from hand_mouse.overlay import draw_preview
 from hand_mouse.smoothing import CursorSmoother
@@ -39,7 +51,19 @@ class PreviewState:
     hand_present: bool = False
     left_pinch: bool = False
     right_pinch: bool = False
+    dragging: bool = False
+    approaching: bool = False
+    cursor_locked: bool = False
     cursor: tuple[int, int] | None = None
+    hud_cursor: tuple[float, float] | None = None
+    landmarks: list[Landmark] | None = None
+    pinch_percent: float = 0.0
+    monitor_index: int = 1
+    monitor_mode: str = MONITOR_EDGE_JUMP
+    edge_charge: float = 0.0
+    edge_direction: str | None = None
+    desktop: VirtualDesktop | None = None
+    os_paused: bool = True
     demo: bool = False
     events: list[str] = field(default_factory=list)
 
@@ -67,25 +91,38 @@ class TrackingEngine:
         self._camera: Camera | None = None
         self._tracker: HandTracker | None = None
         self._demo_source = DemoHandSource()
-        width, height = self.mouse.screen_size()
+        self._desktop = self.mouse.virtual_desktop() if hasattr(self.mouse, "virtual_desktop") else detect_virtual_desktop(demo=demo)
+        width = self._desktop.width
         self._smoother = CursorSmoother(
             smoothing=config.smoothing,
             dead_zone_px=config.dead_zone_pixels(width),
         )
         on, off = pinch_thresholds(config.pinch_sensitivity)
         self._gestures = GestureStateMachine(GestureConfig(pinch_on=on, pinch_off=off))
+        self._pinch_lock = PinchLock()
+        self._edge_jump = EdgeJumpController()
+        primary = self._desktop.primary_monitor()
+        start_monitor = config.locked_monitor if config.locked_monitor else primary.index
+        if start_monitor not in {monitor.index for monitor in self._desktop.monitors}:
+            start_monitor = primary.index
+        self._edge_jump.set_monitor(start_monitor)
         self._fps = 0.0
         self._last_frame_time: float | None = None
-        self._screen = (width, height)
+        self._screen = (width, self._desktop.height)
 
     @property
     def paused(self) -> bool:
         return self._paused
 
+    @property
+    def desktop(self) -> VirtualDesktop:
+        return self._desktop
+
     def snapshot(self) -> PreviewState:
         with self._lock:
             preview = self._preview
             frame = None if preview.frame_bgr is None else preview.frame_bgr.copy()
+            landmarks = None if preview.landmarks is None else list(preview.landmarks)
             return PreviewState(
                 frame_bgr=frame,
                 fps=preview.fps,
@@ -95,7 +132,19 @@ class TrackingEngine:
                 hand_present=preview.hand_present,
                 left_pinch=preview.left_pinch,
                 right_pinch=preview.right_pinch,
+                dragging=preview.dragging,
+                approaching=preview.approaching,
+                cursor_locked=preview.cursor_locked,
                 cursor=preview.cursor,
+                hud_cursor=preview.hud_cursor,
+                landmarks=landmarks,
+                pinch_percent=preview.pinch_percent,
+                monitor_index=preview.monitor_index,
+                monitor_mode=preview.monitor_mode,
+                edge_charge=preview.edge_charge,
+                edge_direction=preview.edge_direction,
+                desktop=preview.desktop,
+                os_paused=preview.os_paused,
                 demo=preview.demo,
                 events=list(preview.events),
             )
@@ -103,12 +152,18 @@ class TrackingEngine:
     def update_config(self, config: AppConfig) -> None:
         with self._lock:
             camera_changed = config.camera_index != self.config.camera_index
+            monitor_changed = (
+                config.locked_monitor != self.config.locked_monitor
+                or config.monitor_mode != self.config.monitor_mode
+            )
             self.config = config
             width, _height = self._screen
             self._smoother.set_smoothing(config.smoothing)
             self._smoother.set_dead_zone(config.dead_zone_pixels(width))
             on, off = pinch_thresholds(config.pinch_sensitivity)
             self._gestures.configure(GestureConfig(pinch_on=on, pinch_off=off))
+            if monitor_changed:
+                self._edge_jump.set_monitor(config.locked_monitor)
         if camera_changed and not self.demo and self._thread and self._thread.is_alive():
             self._reopen_camera()
 
@@ -117,9 +172,19 @@ class TrackingEngine:
         if self._paused:
             self.mouse.release_all()
             self._smoother.reset()
+            self._pinch_lock.reset()
 
     def toggle_paused(self) -> None:
         self.set_paused(not self._paused)
+
+    def set_monitor(self, index: int) -> None:
+        self._edge_jump.set_monitor(index)
+        self.config.locked_monitor = int(index)
+
+    def cycle_monitor(self) -> int:
+        index = self._edge_jump.cycle(self._desktop)
+        self.config.locked_monitor = index
+        return index
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -182,9 +247,15 @@ class TrackingEngine:
             assert self._tracker is not None
             landmarks = self._tracker.detect(frame, timestamp)
 
-        gesture = self._gestures.update(timestamp, landmarks, paused=self._paused)
-        cursor = self._apply_control(timestamp, landmarks, gesture, config)
-        self._dispatch(gesture.events)
+        # Gestures stay live while OS takeover is paused so the HUD can still
+        # react to pinches. OS mouse events are dispatched only when takeover is on.
+        gesture = self._gestures.update(timestamp, landmarks, paused=False)
+        if self._paused:
+            self.mouse.release_all()
+
+        control = self._apply_control(timestamp, landmarks, gesture, config)
+        if not self._paused:
+            self._dispatch(gesture.events)
 
         preview = draw_preview(
             frame,
@@ -194,42 +265,109 @@ class TrackingEngine:
             right_pinch=gesture.right_pinch,
             fps=self._update_fps(timestamp),
             status=gesture.status.value,
+            cursor_locked=control["locked"],
+            pinch_percent=control["pinch_percent"],
+            anchor=control["anchor"],
         )
+        status = GestureStatus.PAUSED.value if self._paused else gesture.status.value
         with self._lock:
             self._preview = PreviewState(
                 frame_bgr=preview,
                 fps=self._fps,
-                status=gesture.status.value,
+                status=status if self._paused else gesture.status.value,
                 model_status=self._preview.model_status,
                 error=None,
                 hand_present=gesture.hand_present,
                 left_pinch=gesture.left_pinch,
                 right_pinch=gesture.right_pinch,
-                cursor=cursor,
+                dragging=gesture.dragging,
+                approaching=gesture.approaching,
+                cursor_locked=control["locked"],
+                cursor=control["cursor"],
+                hud_cursor=control["hud"],
+                landmarks=landmarks,
+                pinch_percent=control["pinch_percent"],
+                monitor_index=control["monitor_index"],
+                monitor_mode=config.monitor_mode,
+                edge_charge=control["edge_charge"],
+                edge_direction=control["edge_direction"],
+                desktop=self._desktop,
+                os_paused=self._paused,
                 demo=self.demo,
                 events=[event.value for event in gesture.events],
             )
 
-    def _apply_control(self, timestamp, landmarks, gesture, config) -> tuple[int, int] | None:
-        if self._paused or landmarks is None or not gesture.hand_present:
-            return None
-        nx, ny = pointer_point(landmarks, pinching=gesture.left_pinch or gesture.right_pinch)
-        # Frame is already mirrored when the setting is on, so mapping stays unmirrored.
-        width, height = self.mouse.screen_size()
-        self._screen = (width, height)
-        px, py = map_to_screen(
-            nx,
-            ny,
-            margin=config.active_zone_margin,
-            mirror=False,
-            screen_width=width,
-            screen_height=height,
-        )
+    def _apply_control(self, timestamp, landmarks, gesture, config) -> dict:
+        empty = {
+            "cursor": None,
+            "hud": None,
+            "locked": False,
+            "pinch_percent": 0.0,
+            "anchor": None,
+            "monitor_index": self._edge_jump.monitor_index,
+            "edge_charge": 0.0,
+            "edge_direction": None,
+        }
+        if landmarks is None or not gesture.hand_present:
+            self._pinch_lock.reset()
+            return empty
+
+        nx, ny = pointer_point(landmarks, anchor_mode=config.anchor_mode)
+        ux, uy = map_normalized(nx, ny, margin=config.active_zone_margin, mirror=False)
+        pinch_percent = max(0.0, min(1.0, 1.0 - (gesture.left_ratio / max(approach_threshold(self._gestures.config.pinch_on), 1e-6))))
+
+        mode = config.monitor_mode
+        edge_charge = 0.0
+        edge_direction = None
+        if mode == MONITOR_SPAN:
+            px, py = map_unit_to_desktop(ux, uy, self._desktop)
+            monitor_index = self._desktop.monitor_at(px, py).index
+        else:
+            if mode == MONITOR_LOCK:
+                self._edge_jump.set_monitor(config.locked_monitor)
+            jump = self._edge_jump.update(
+                timestamp,
+                ux,
+                uy,
+                self._desktop,
+                enabled=(mode == MONITOR_EDGE_JUMP),
+            )
+            px, py = jump.cursor if jump.cursor is not None else map_unit_to_rect(
+                ux, uy, self._desktop.monitor_by_index(self._edge_jump.monitor_index)
+            )
+            monitor_index = jump.monitor_index
+            edge_charge = jump.charge
+            edge_direction = jump.direction
+            if jump.jumped:
+                config.locked_monitor = monitor_index
+                self._smoother.reset()
+
         sx, sy = self._smoother.update(float(px), float(py), timestamp)
-        cursor = (int(round(sx)), int(round(sy)))
-        if not gesture.cursor_frozen:
+        lock = self._pinch_lock.update(
+            sx,
+            sy,
+            enabled=config.pinch_lock,
+            approaching=gesture.approaching,
+            pinching=gesture.left_pinch or gesture.right_pinch,
+            dragging=gesture.dragging,
+        )
+        cursor = (int(round(lock.x)), int(round(lock.y)))
+        if not self._paused and not lock.locked:
             self.mouse.move(*cursor)
-        return cursor
+        elif not self._paused and lock.locked:
+            # Keep the OS cursor parked on the frozen point.
+            self.mouse.move(*cursor)
+
+        return {
+            "cursor": cursor,
+            "hud": (ux, uy),
+            "locked": lock.locked,
+            "pinch_percent": pinch_percent,
+            "anchor": (nx, ny),
+            "monitor_index": monitor_index,
+            "edge_charge": edge_charge,
+            "edge_direction": edge_direction,
+        }
 
     def _dispatch(self, events: list[MouseEvent]) -> None:
         for event in events:
@@ -243,7 +381,6 @@ class TrackingEngine:
                 self.mouse.click("right")
             elif event is MouseEvent.RELEASE_ALL:
                 self.mouse.release_all()
-            # DOUBLE_CLICK is a status marker; the second LEFT_CLICK already fired.
 
     def _update_fps(self, timestamp: float) -> float:
         if self._last_frame_time is not None:
