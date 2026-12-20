@@ -17,9 +17,9 @@ from hand_mouse.landmarks import (
 from hand_mouse.mapping import active_zone_rect
 
 
-CYAN = (255, 229, 0)  # BGR for #00E5FF
-AMBER = (11, 158, 245)  # BGR for #F59E0B
-NAVY = (28, 16, 8)
+CYAN = (70, 168, 196)  # BGR for warm gold #C4A846
+AMBER = (48, 150, 214)  # BGR for amber #D69630
+NAVY = (42, 40, 36)
 
 
 def draw_preview(

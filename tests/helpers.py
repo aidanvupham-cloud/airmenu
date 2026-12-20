@@ -35,3 +35,10 @@ def make_hand(
         # cannot be mistaken for a right pinch.
         landmarks[12] = Landmark(landmarks[4].x + max(right_gap, 0.85) * scale, landmarks[12].y)
     return landmarks
+
+
+def with_overrides(landmarks: list[Landmark], overrides: dict[int, tuple[float, float, float]]) -> list[Landmark]:
+    updated = list(landmarks)
+    for index, (x, y, z) in overrides.items():
+        updated[index] = Landmark(x, y, z)
+    return updated

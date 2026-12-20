@@ -111,11 +111,10 @@ def _detect_windows_desktop() -> VirtualDesktop:
     import ctypes
     from ctypes import wintypes
 
+    from hand_mouse.dpi import enable_dpi_awareness
+
+    enable_dpi_awareness()
     user32 = ctypes.windll.user32
-    try:
-        user32.SetProcessDPIAware()
-    except Exception:
-        pass
 
     monitors: list[Monitor] = []
 
@@ -231,8 +230,8 @@ def find_neighbor(monitor: Monitor, direction: str, monitors: list[Monitor]) -> 
             return None
         if not aligned:
             continue
-        # Allow a small seam; reject displays that sit far away.
-        if gap < -8 or gap > 80:
+        # Allow a seam or a modest layout gap; reject displays that sit far away.
+        if gap < -40 or gap > 240:
             continue
         if best_gap is None or abs(gap) < abs(best_gap):
             best = other
@@ -354,3 +353,20 @@ def default_monitor_mode(desktop: VirtualDesktop, stored: str | None = None) -> 
     if stored in MONITOR_MODES:
         return stored
     return MONITOR_EDGE_JUMP if len(desktop.monitors) >= 2 else MONITOR_LOCK
+
+
+def monitor_center(monitor: Monitor) -> tuple[int, int]:
+    return monitor.x + monitor.width // 2, monitor.y + monitor.height // 2
+
+
+def describe_displays(desktop: VirtualDesktop) -> list[str]:
+    lines = []
+    for monitor in desktop.monitors:
+        primary = " primary" if monitor.primary else ""
+        lines.append(
+            f"{monitor.label}: {monitor.width}x{monitor.height} @ ({monitor.x}, {monitor.y}){primary}"
+        )
+    lines.append(
+        f"Virtual desktop: {desktop.width}x{desktop.height} @ ({desktop.x}, {desktop.y})"
+    )
+    return lines

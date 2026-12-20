@@ -28,6 +28,8 @@ class MouseBackend(Protocol):
 
     def click(self, button: str) -> None: ...
 
+    def wheel(self, delta: int) -> None: ...
+
     def release_all(self) -> None: ...
 
 
@@ -74,6 +76,9 @@ class NullMouseBackend:
         self.button_down(button)
         self.button_up(button)
 
+    def wheel(self, delta: int) -> None:
+        self.history.append(("wheel", int(delta)))
+
     def release_all(self) -> None:
         for button in list(self.buttons_down):
             self.button_up(button)
@@ -89,12 +94,11 @@ class Win32MouseBackend:
         import ctypes
         from ctypes import wintypes
 
+        from hand_mouse.dpi import enable_dpi_awareness
+
+        enable_dpi_awareness()
         self._ctypes = ctypes
         self._user32 = ctypes.windll.user32
-        try:
-            self._user32.SetProcessDPIAware()
-        except Exception:
-            pass
 
         ulong_ptr = ctypes.c_ulonglong if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_ulong
 
@@ -121,6 +125,7 @@ class Win32MouseBackend:
         self._RIGHTUP = 0x0010
         self._ABSOLUTE = 0x8000
         self._VIRTUALDESK = 0x4000
+        self._WHEEL = 0x0800
         self._buttons_down: set[str] = set()
         self._desktop = detect_virtual_desktop(demo=False)
 
@@ -133,9 +138,17 @@ class Win32MouseBackend:
         return self._desktop
 
     def move(self, x: int, y: int) -> None:
-        desktop = self._desktop
-        abs_x, abs_y = normalize_virtual(int(x), int(y), desktop)
-        self._send(abs_x, abs_y, self._MOVE | self._ABSOLUTE | self._VIRTUALDESK)
+        # Refresh metrics so a newly attached display is included, then place
+        # the cursor in virtual-desktop pixels. SetCursorPos accepts negative
+        # coordinates, which Monitor layouts to the left or above the primary use.
+        desktop = self.virtual_desktop()
+        px = int(x)
+        py = int(y)
+        px = desktop.x if px < desktop.x else desktop.right - 1 if px >= desktop.right else px
+        py = desktop.y if py < desktop.y else desktop.bottom - 1 if py >= desktop.bottom else py
+        if not self._user32.SetCursorPos(px, py):
+            abs_x, abs_y = normalize_virtual(px, py, desktop)
+            self._send(abs_x, abs_y, self._MOVE | self._ABSOLUTE | self._VIRTUALDESK)
 
     def button_down(self, button: str) -> None:
         flag = self._LEFTDOWN if button == "left" else self._RIGHTDOWN
@@ -151,6 +164,9 @@ class Win32MouseBackend:
         self.button_down(button)
         self.button_up(button)
 
+    def wheel(self, delta: int) -> None:
+        self._send(0, 0, self._WHEEL, data=int(delta) & 0xFFFFFFFF)
+
     def release_all(self) -> None:
         for button in ("left", "right"):
             if button in self._buttons_down:
@@ -160,10 +176,10 @@ class Win32MouseBackend:
         self._send(0, 0, self._RIGHTUP)
         self._buttons_down.clear()
 
-    def _send(self, dx: int, dy: int, flags: int) -> None:
+    def _send(self, dx: int, dy: int, flags: int, data: int = 0) -> None:
         inp = self._INPUT()
         inp.type = self._INPUT_MOUSE
-        inp.mi = self._MOUSEINPUT(dx, dy, 0, flags, 0, 0)
+        inp.mi = self._MOUSEINPUT(dx, dy, data, flags, 0, 0)
         self._user32.SendInput(1, self._ctypes.byref(inp), self._ctypes.sizeof(inp))
 
 

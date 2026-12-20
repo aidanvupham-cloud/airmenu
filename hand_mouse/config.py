@@ -6,10 +6,11 @@ import json
 import os
 import sys
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from hand_mouse.apps import default_pinned_apps, sanitize_pinned_apps
 from hand_mouse.landmarks import ANCHOR_INDEX, ANCHOR_MODES, ANCHOR_PALM
 from hand_mouse.monitors import MONITOR_EDGE_JUMP, MONITOR_LOCK, MONITOR_MODES, MONITOR_SPAN
 
@@ -31,6 +32,10 @@ class AppConfig:
     monitor_mode: str = MONITOR_EDGE_JUMP
     locked_monitor: int = 1
     calibration_open: bool = False
+    touch_mode: bool = True
+    scroll_enabled: bool = True
+    sound_enabled: bool = True
+    pinned_apps: list = field(default_factory=default_pinned_apps)
 
     def clamp(self) -> "AppConfig":
         self.camera_index = max(int(self.camera_index), 0)
@@ -45,6 +50,10 @@ class AppConfig:
         self.monitor_mode = self.monitor_mode if self.monitor_mode in MONITOR_MODES else MONITOR_EDGE_JUMP
         self.locked_monitor = max(int(self.locked_monitor), 1)
         self.calibration_open = bool(self.calibration_open)
+        self.touch_mode = bool(self.touch_mode)
+        self.scroll_enabled = bool(self.scroll_enabled)
+        self.sound_enabled = bool(self.sound_enabled)
+        self.pinned_apps = sanitize_pinned_apps(self.pinned_apps)
         return self
 
     def dead_zone_pixels(self, screen_width: int) -> float:

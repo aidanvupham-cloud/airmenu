@@ -34,7 +34,9 @@ from hand_mouse.monitors import (
     detect_virtual_desktop,
     map_unit_to_desktop,
     map_unit_to_rect,
+    monitor_center,
 )
+from hand_mouse.touch import SwipeDownSummon, TouchScrollController
 from hand_mouse.mouse_backend import MouseBackend, create_mouse_backend
 from hand_mouse.overlay import draw_preview
 from hand_mouse.smoothing import CursorSmoother
@@ -64,6 +66,9 @@ class PreviewState:
     edge_direction: str | None = None
     desktop: VirtualDesktop | None = None
     os_paused: bool = True
+    scrolling: bool = False
+    scroll_wheel: int = 0
+    swipe_summon: bool = False
     demo: bool = False
     events: list[str] = field(default_factory=list)
 
@@ -100,7 +105,10 @@ class TrackingEngine:
         on, off = pinch_thresholds(config.pinch_sensitivity)
         self._gestures = GestureStateMachine(GestureConfig(pinch_on=on, pinch_off=off))
         self._pinch_lock = PinchLock()
+        self._scroll = TouchScrollController()
+        self._swipe = SwipeDownSummon()
         self._edge_jump = EdgeJumpController()
+        self._desktop_refresh_at = 0.0
         primary = self._desktop.primary_monitor()
         start_monitor = config.locked_monitor if config.locked_monitor else primary.index
         if start_monitor not in {monitor.index for monitor in self._desktop.monitors}:
@@ -145,6 +153,9 @@ class TrackingEngine:
                 edge_direction=preview.edge_direction,
                 desktop=preview.desktop,
                 os_paused=preview.os_paused,
+                scrolling=preview.scrolling,
+                scroll_wheel=preview.scroll_wheel,
+                swipe_summon=preview.swipe_summon,
                 demo=preview.demo,
                 events=list(preview.events),
             )
@@ -177,14 +188,34 @@ class TrackingEngine:
     def toggle_paused(self) -> None:
         self.set_paused(not self._paused)
 
-    def set_monitor(self, index: int) -> None:
+    def set_monitor(self, index: int, *, warp: bool = True) -> None:
         self._edge_jump.set_monitor(index)
         self.config.locked_monitor = int(index)
+        if warp:
+            self.warp_to_monitor(index)
 
     def cycle_monitor(self) -> int:
         index = self._edge_jump.cycle(self._desktop)
         self.config.locked_monitor = index
+        self.warp_to_monitor(index)
         return index
+
+    def warp_to_monitor(self, index: int) -> tuple[int, int]:
+        monitor = self._desktop.monitor_by_index(index)
+        point = monitor_center(monitor)
+        self._smoother.reset()
+        self._pinch_lock.reset()
+        if not self._paused:
+            self.mouse.move(*point)
+        return point
+
+    def refresh_desktop(self) -> VirtualDesktop:
+        if hasattr(self.mouse, "virtual_desktop"):
+            self._desktop = self.mouse.virtual_desktop()
+        elif self.demo:
+            self._desktop = detect_virtual_desktop(demo=True)
+        self._screen = (self._desktop.width, self._desktop.height)
+        return self._desktop
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -249,13 +280,26 @@ class TrackingEngine:
 
         # Gestures stay live while OS takeover is paused so the HUD can still
         # react to pinches. OS mouse events are dispatched only when takeover is on.
+        if timestamp - self._desktop_refresh_at > 1.5:
+            self.refresh_desktop()
+            self._desktop_refresh_at = timestamp
+
         gesture = self._gestures.update(timestamp, landmarks, paused=False)
         if self._paused:
             self.mouse.release_all()
 
-        control = self._apply_control(timestamp, landmarks, gesture, config)
+        scroll = self._scroll.update(
+            landmarks,
+            enabled=config.touch_mode and config.scroll_enabled and not gesture.left_pinch and not gesture.right_pinch,
+        )
+        swipe = self._swipe.update(timestamp, landmarks)
+        control = self._apply_control(timestamp, landmarks, gesture, config, scrolling=scroll.active)
         if not self._paused:
-            self._dispatch(gesture.events)
+            if scroll.active:
+                if scroll.wheel:
+                    self.mouse.wheel(scroll.wheel)
+            else:
+                self._dispatch(gesture.events)
 
         preview = draw_preview(
             frame,
@@ -293,11 +337,14 @@ class TrackingEngine:
                 edge_direction=control["edge_direction"],
                 desktop=self._desktop,
                 os_paused=self._paused,
+                scrolling=scroll.active,
+                scroll_wheel=scroll.wheel,
+                swipe_summon=swipe.summoned,
                 demo=self.demo,
                 events=[event.value for event in gesture.events],
             )
 
-    def _apply_control(self, timestamp, landmarks, gesture, config) -> dict:
+    def _apply_control(self, timestamp, landmarks, gesture, config, scrolling: bool = False) -> dict:
         empty = {
             "cursor": None,
             "hud": None,
@@ -352,10 +399,11 @@ class TrackingEngine:
             dragging=gesture.dragging,
         )
         cursor = (int(round(lock.x)), int(round(lock.y)))
-        if not self._paused and not lock.locked:
-            self.mouse.move(*cursor)
-        elif not self._paused and lock.locked:
-            # Keep the OS cursor parked on the frozen point.
+        if scrolling:
+            # Two-finger scroll locks pointer motion so the swipe stays clean.
+            pass
+        elif not self._paused:
+            # Keep the OS cursor parked while the pre-pinch lock is engaged.
             self.mouse.move(*cursor)
 
         return {
