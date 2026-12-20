@@ -269,6 +269,7 @@ class HandMouseApp(tk.Tk):
             self._collapse_menu()
         else:
             self._summon_menu()
+        self._sync_overlay_guard()
 
     def _summon_menu(self) -> None:
         self.menu.summon()
@@ -284,6 +285,7 @@ class HandMouseApp(tk.Tk):
             self.backdrop.withdraw()
         if was_open:
             self.sounds.play("dismiss")
+        self._sync_overlay_guard()
 
     def _show_menu(self, *, play_sound: bool) -> None:
         self._place_menu_window()
@@ -295,6 +297,7 @@ class HandMouseApp(tk.Tk):
             self.overlay.lift()
         if play_sound:
             self.sounds.play("summon")
+        self._sync_overlay_guard()
 
     def _active_cursor(self, preview=None) -> tuple[int, int] | None:
         point = os_cursor_pos()
@@ -324,6 +327,46 @@ class HandMouseApp(tk.Tk):
             cam_x = monitor.x + 24
             cam_y = monitor.bottom - 260
             self.camera_win.geometry(geometry_string(336, 230, cam_x, cam_y))
+
+    def _overlay_screen_rect(self) -> tuple[int, int, int, int] | None:
+        if not self.menu.open:
+            return None
+        x, y = self._menu_origin
+        return int(x), int(y), MENU_W, MENU_H
+
+    def _sync_overlay_guard(self) -> None:
+        self.engine.set_overlay_guard(self._overlay_screen_rect())
+
+    def _screen_to_canvas(self, x: int, y: int) -> tuple[float, float]:
+        if self.overlay is not None:
+            origin_x, origin_y = self._menu_origin
+            return float(x - origin_x), float(y - origin_y)
+        return float(x), float(y)
+
+    def _route_menu_gestures(self, preview) -> None:
+        """Keep hand pinches on the overlay from clicking the desktop through it."""
+        if preview.os_paused or not self.menu.open or preview.cursor is None:
+            return
+        rect = self._overlay_screen_rect()
+        if rect is None:
+            return
+        left, top, width, height = rect
+        cursor_x, cursor_y = preview.cursor
+        if not (left <= cursor_x < left + width and top <= cursor_y < top + height):
+            return
+        events = tuple(preview.events)
+        if not events:
+            return
+        canvas_x, canvas_y = self._screen_to_canvas(cursor_x, cursor_y)
+        event = type("HandMenuEvent", (), {"x": canvas_x, "y": canvas_y})()
+        names = set(events)
+        if names & {"left_down", "LEFT_DOWN"}:
+            self._on_down(event)
+        if names & {"left_click", "LEFT_CLICK"}:
+            self._on_down(event)
+            self._on_up(event)
+        elif names & {"left_up", "LEFT_UP"}:
+            self._on_up(event)
 
     def _toast_msg(self, text: str, seconds: float = 1.6) -> None:
         self._toast = text
@@ -365,14 +408,18 @@ class HandMouseApp(tk.Tk):
             self._summon_menu()
         elif preview.swipe_dismiss and self.menu.open:
             self._collapse_menu()
+        self._sync_overlay_guard()
         if preview.monitor_index:
             self.config_data.locked_monitor = preview.monitor_index
         events = tuple(preview.events)
-        if events != self._last_click_events and any(
-            name in events for name in ("left_click", "right_click", "LEFT_CLICK", "RIGHT_CLICK")
+        if (
+            not preview.os_paused
+            and events != self._last_click_events
+            and any(name in events for name in ("left_click", "right_click", "LEFT_CLICK", "RIGHT_CLICK"))
         ):
             self.sounds.play("click")
         self._last_click_events = events
+        self._route_menu_gestures(preview)
         if self.menu.open and self.menu.panel == "apps":
             self._refresh_windows()
         if self.menu.open:

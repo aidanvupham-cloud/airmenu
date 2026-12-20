@@ -21,6 +21,7 @@ from hand_mouse.win32 import (
     configure_dll,
     fits_pointer,
     pointer_bits,
+    windows_mouse_input_layout,
 )
 
 
@@ -118,3 +119,10 @@ def test_tray_handler_reads_mouse_event_from_64_bit_lparam():
     assert closed == ["close"]
     # Unhandled messages fall through to DefWindowProcW.
     assert handle_tray_message(0x0001, LPARAM_64) is None
+
+
+def test_windows_sendinput_layout_is_64_bit_aligned():
+    mouse_size, input_size, mi_offset = windows_mouse_input_layout()
+    assert mouse_size == 32
+    assert input_size == 40
+    assert mi_offset == 8

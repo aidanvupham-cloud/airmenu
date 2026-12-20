@@ -42,3 +42,46 @@ def with_overrides(landmarks: list[Landmark], overrides: dict[int, tuple[float, 
     for index, (x, y, z) in overrides.items():
         updated[index] = Landmark(x, y, z)
     return updated
+
+
+def scale_hand(
+    landmarks: list[Landmark],
+    factor: float,
+    origin: tuple[float, float] = (0.50, 0.70),
+) -> list[Landmark]:
+    """Shrink or grow a hand around a point, as if the camera distance changed."""
+    ox, oy = origin
+    return [
+        Landmark(ox + (lm.x - ox) * factor, oy + (lm.y - oy) * factor, lm.z)
+        for lm in landmarks
+    ]
+
+
+def make_fist() -> list[Landmark]:
+    """Closed fist: fingertips tucked into the palm, thumb against the index."""
+    hand = make_hand(left_gap=0.90)
+    tips = {
+        4: (0.48, 0.70),
+        8: (0.47, 0.68),
+        12: (0.50, 0.67),
+        16: (0.53, 0.68),
+        20: (0.56, 0.70),
+    }
+    for index, (x, y) in tips.items():
+        hand[index] = Landmark(x, y)
+    return hand
+
+
+def make_resting_hand() -> list[Landmark]:
+    """Loosely resting hand with the thumb parked against the index finger."""
+    hand = make_hand(left_gap=0.90)
+    tips = {
+        4: (0.47, 0.71),
+        8: (0.46, 0.69),
+        12: (0.51, 0.68),
+        16: (0.55, 0.70),
+        20: (0.58, 0.73),
+    }
+    for index, (x, y) in tips.items():
+        hand[index] = Landmark(x, y)
+    return hand

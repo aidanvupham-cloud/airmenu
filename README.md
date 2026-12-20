@@ -13,6 +13,8 @@ The interface is **AirMenu**: a transparent floating rail of frosted circles wit
 - Supports multi-monitor Windows desktops, including displays at negative X/Y.
 - Enables per-monitor DPI awareness before Tk starts so the cursor can cover the real desktop and Monitor 2.
 - Starts with OS mouse control **paused**. AirMenu still tracks the hand.
+- OS cursor movement and clicks stay off until you enable **Link** (`F8`, `Ctrl+Shift+Space`, or the Link button).
+- Pinch clicks use palm-scaled distances, a short settle time after the hand appears, and reject fists, resting hands, and one-frame glitches.
 
 ## Gestures
 
@@ -26,7 +28,7 @@ The interface is **AirMenu**: a transparent floating rail of frosted circles wit
 | Scroll | Two-finger vertical slide (touch mode) |
 | Summon AirMenu | Two-finger swipe down, `F7`, or `Ctrl+Shift+A` |
 | Hide AirMenu | Two-finger swipe up, **Hide**, or `F7` |
-| Pause / resume OS mouse | AirMenu **Link**, `Ctrl+Shift+Space`, or `F8` |
+| Pause / resume OS mouse | AirMenu **Link**, `Ctrl+Shift+Space`, or `F8` (starts paused) |
 | Cycle monitors | `F9` or `Ctrl+Shift+M` |
 | Quit | Tray icon, or `Ctrl+Shift+Q` |
 

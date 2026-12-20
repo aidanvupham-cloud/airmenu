@@ -35,6 +35,11 @@ ANCHOR_PALM = "palm"
 ANCHOR_INDEX = "index"
 ANCHOR_MODES = (ANCHOR_PALM, ANCHOR_INDEX)
 
+# Hands smaller than this in normalized frame coords are too noisy to click from.
+MIN_HAND_SCALE = 0.028
+# Sideways / edge-on palms collapse in width and make tip distances unreliable.
+MIN_PALM_WIDTH_RATIO = 0.28
+
 HAND_CONNECTIONS: tuple[tuple[int, int], ...] = (
     (0, 1),
     (1, 2),
@@ -90,10 +95,18 @@ def distance(a: Landmark, b: Landmark) -> float:
 def hand_scale(landmarks: Sequence[Landmark]) -> float:
     """Palm size used to make pinch thresholds independent of camera distance."""
     scale = distance(landmarks[WRIST], landmarks[MIDDLE_MCP])
-    return scale if scale > 1e-6 else 1e-6
+    if scale > 1e-6:
+        return scale
+    width = distance(landmarks[INDEX_MCP], landmarks[PINKY_MCP])
+    return width if width > 1e-6 else 1e-6
+
+
+def palm_width(landmarks: Sequence[Landmark]) -> float:
+    return distance(landmarks[INDEX_MCP], landmarks[PINKY_MCP])
 
 
 def pinch_ratio(landmarks: Sequence[Landmark], tip_a: int, tip_b: int) -> float:
+    """Thumb-to-finger gap divided by palm size, so camera distance cancels out."""
     return distance(landmarks[tip_a], landmarks[tip_b]) / hand_scale(landmarks)
 
 
@@ -110,6 +123,60 @@ def palm_center(landmarks: Sequence[Landmark]) -> tuple[float, float]:
     x = sum(landmarks[index].x * weight for index, weight in weights.items()) / total
     y = sum(landmarks[index].y * weight for index, weight in weights.items()) / total
     return x, y
+
+
+def _palm_point(landmarks: Sequence[Landmark]) -> Landmark:
+    x, y = palm_center(landmarks)
+    return Landmark(x, y)
+
+
+def fingertips_near_palm(landmarks: Sequence[Landmark], *, limit: float = 0.92) -> int:
+    palm = _palm_point(landmarks)
+    scale = hand_scale(landmarks)
+    tips = (INDEX_TIP, MIDDLE_TIP, RING_TIP, PINKY_TIP)
+    return sum(1 for tip in tips if distance(landmarks[tip], palm) <= limit * scale)
+
+
+def is_closed_fist(landmarks: Sequence[Landmark]) -> bool:
+    """True when most fingertips are curled into the palm."""
+    if len(landmarks) < 21:
+        return False
+    return fingertips_near_palm(landmarks, limit=0.88) >= 3
+
+
+def is_resting_hand(landmarks: Sequence[Landmark]) -> bool:
+    """True for a closed fist or a loosely resting hand with tucked fingers."""
+    if len(landmarks) < 21:
+        return False
+    if is_closed_fist(landmarks):
+        return True
+    palm = _palm_point(landmarks)
+    scale = hand_scale(landmarks)
+    near = fingertips_near_palm(landmarks, limit=0.98)
+    thumb_near = distance(landmarks[THUMB_TIP], palm) <= 0.90 * scale
+    index_near = distance(landmarks[INDEX_TIP], palm) <= 1.00 * scale
+    return near >= 2 and thumb_near and index_near
+
+
+def hand_is_sideways(landmarks: Sequence[Landmark]) -> bool:
+    """True when the palm is edge-on and tip distances are foreshortened."""
+    if len(landmarks) < 21:
+        return False
+    scale = hand_scale(landmarks)
+    return palm_width(landmarks) < MIN_PALM_WIDTH_RATIO * scale
+
+
+def hand_ready_for_click(landmarks: Sequence[Landmark] | None) -> bool:
+    """Pose and size checks that must pass before a pinch may click."""
+    if landmarks is None or len(landmarks) < 21:
+        return False
+    if hand_scale(landmarks) < MIN_HAND_SCALE:
+        return False
+    if hand_is_sideways(landmarks):
+        return False
+    if is_resting_hand(landmarks):
+        return False
+    return True
 
 
 def pointer_point(

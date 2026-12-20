@@ -179,3 +179,55 @@ def shell32():
 def kernel32():
     configure_win32()
     return ctypes.windll.kernel32
+
+
+def mouse_input_types():
+    """Return Win32 MOUSEINPUT / INPUT structures with union alignment."""
+    from ctypes import wintypes
+
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = (
+            ("dx", wintypes.LONG),
+            ("dy", wintypes.LONG),
+            ("mouseData", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ULONG_PTR),
+        )
+
+    class INPUTUNION(ctypes.Union):
+        _fields_ = (("mi", MOUSEINPUT),)
+
+    class INPUT(ctypes.Structure):
+        _anonymous_ = ("u",)
+        _fields_ = (
+            ("type", wintypes.DWORD),
+            ("u", INPUTUNION),
+        )
+
+    return MOUSEINPUT, INPUT
+
+
+def windows_mouse_input_layout() -> tuple[int, int, int]:
+    """MOUSEINPUT size, INPUT size, and mi offset for 64-bit Windows LLP64."""
+
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = (
+            ("dx", ctypes.c_int32),
+            ("dy", ctypes.c_int32),
+            ("mouseData", ctypes.c_uint32),
+            ("dwFlags", ctypes.c_uint32),
+            ("time", ctypes.c_uint32),
+            ("dwExtraInfo", ctypes.c_uint64),
+        )
+
+    class INPUTUNION(ctypes.Union):
+        _fields_ = (("mi", MOUSEINPUT),)
+
+    class INPUT(ctypes.Structure):
+        _fields_ = (
+            ("type", ctypes.c_uint32),
+            ("u", INPUTUNION),
+        )
+
+    return ctypes.sizeof(MOUSEINPUT), ctypes.sizeof(INPUT), INPUT.u.offset

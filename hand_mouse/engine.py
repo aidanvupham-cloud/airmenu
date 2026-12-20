@@ -93,6 +93,9 @@ class TrackingEngine:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._paused = True
+        self._overlay_guard: tuple[int, int, int, int] | None = None
+        if hasattr(self.mouse, "set_armed"):
+            self.mouse.set_armed(False)
         self._preview = PreviewState(demo=demo, status=GestureStatus.PAUSED.value)
         self._camera: Camera | None = None
         self._tracker: HandTracker | None = None
@@ -182,10 +185,17 @@ class TrackingEngine:
 
     def set_paused(self, paused: bool) -> None:
         self._paused = bool(paused)
+        if hasattr(self.mouse, "set_armed"):
+            self.mouse.set_armed(not self._paused)
         if self._paused:
             self.mouse.release_all()
             self._smoother.reset()
             self._pinch_lock.reset()
+            self._gestures.reset()
+
+    def set_overlay_guard(self, rect: tuple[int, int, int, int] | None) -> None:
+        with self._lock:
+            self._overlay_guard = None if rect is None else tuple(int(v) for v in rect)
 
     def toggle_paused(self) -> None:
         self.set_paused(not self._paused)
@@ -280,24 +290,30 @@ class TrackingEngine:
             assert self._tracker is not None
             landmarks = self._tracker.detect(frame, timestamp)
 
-        # Gestures stay live while OS takeover is paused so the HUD can still
-        # react to pinches. OS mouse events are dispatched only when takeover is on.
+        # OS mouse movement and clicks stay off until Link is enabled.
         if timestamp - self._desktop_refresh_at > 1.5:
             self.refresh_desktop()
             self._desktop_refresh_at = timestamp
 
-        gesture = self._gestures.update(timestamp, landmarks, paused=False)
-        if self._paused:
-            self.mouse.release_all()
+        gesture = self._gestures.update(timestamp, landmarks, paused=self._paused)
 
         scroll = self._scroll.update(
             landmarks,
-            enabled=config.touch_mode and config.scroll_enabled and not gesture.left_pinch and not gesture.right_pinch,
+            enabled=(
+                config.touch_mode
+                and config.scroll_enabled
+                and not self._paused
+                and not gesture.left_pinch
+                and not gesture.right_pinch
+            ),
         )
         swipe = self._swipe.update(timestamp, landmarks)
         control = self._apply_control(timestamp, landmarks, gesture, config, scrolling=scroll.active)
         if not self._paused:
-            if scroll.active:
+            blocked = self._overlay_blocks_os_clicks(control.get("cursor"))
+            if blocked:
+                pass
+            elif scroll.active:
                 if scroll.wheel:
                     self.mouse.wheel(scroll.wheel)
             else:
@@ -420,7 +436,16 @@ class TrackingEngine:
             "edge_direction": edge_direction,
         }
 
+    def _overlay_blocks_os_clicks(self, cursor: tuple[int, int] | None) -> bool:
+        rect = self._overlay_guard
+        if rect is None or cursor is None:
+            return False
+        x, y, width, height = rect
+        return x <= cursor[0] < x + width and y <= cursor[1] < y + height
+
     def _dispatch(self, events: list[MouseEvent]) -> None:
+        if self._paused:
+            return
         for event in events:
             if event is MouseEvent.LEFT_DOWN:
                 self.mouse.button_down("left")

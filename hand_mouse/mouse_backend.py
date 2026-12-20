@@ -44,11 +44,17 @@ class NullMouseBackend:
     buttons_down: set[str] = field(default_factory=set)
     history: list[tuple] = field(default_factory=list)
     desktop: VirtualDesktop | None = None
+    armed: bool = True
 
     def __post_init__(self) -> None:
         if self.desktop is None:
             monitor = Monitor(1, 0, 0, self.width, self.height, True, "MON 1")
             self.desktop = VirtualDesktop(0, 0, self.width, self.height, [monitor])
+
+    def set_armed(self, armed: bool) -> None:
+        self.armed = bool(armed)
+        if not self.armed:
+            self.release_all()
 
     def screen_size(self) -> tuple[int, int]:
         desktop = self.virtual_desktop()
@@ -59,11 +65,15 @@ class NullMouseBackend:
         return self.desktop
 
     def move(self, x: int, y: int) -> None:
+        if not self.armed:
+            return
         self.x = int(x)
         self.y = int(y)
         self.history.append(("move", self.x, self.y))
 
     def button_down(self, button: str) -> None:
+        if not self.armed:
+            return
         self.buttons_down.add(button)
         self.history.append(("down", button))
 
@@ -72,11 +82,15 @@ class NullMouseBackend:
         self.history.append(("up", button))
 
     def click(self, button: str) -> None:
+        if not self.armed:
+            return
         self.history.append(("click", button))
         self.button_down(button)
         self.button_up(button)
 
     def wheel(self, delta: int) -> None:
+        if not self.armed:
+            return
         self.history.append(("wheel", int(delta)))
 
     def release_all(self) -> None:
@@ -92,7 +106,6 @@ class Win32MouseBackend:
         if sys.platform != "win32":
             raise RuntimeError("Win32MouseBackend requires Windows")
         import ctypes
-        from ctypes import wintypes
 
         from hand_mouse.dpi import enable_dpi_awareness
         from hand_mouse.win32 import configure_win32
@@ -102,25 +115,12 @@ class Win32MouseBackend:
         self._ctypes = ctypes
         self._user32 = ctypes.windll.user32
 
-        from hand_mouse.win32 import ULONG_PTR
+        from hand_mouse.win32 import mouse_input_types
 
-        ulong_ptr = ULONG_PTR
-
-        class MOUSEINPUT(ctypes.Structure):
-            _fields_ = (
-                ("dx", wintypes.LONG),
-                ("dy", wintypes.LONG),
-                ("mouseData", wintypes.DWORD),
-                ("dwFlags", wintypes.DWORD),
-                ("time", wintypes.DWORD),
-                ("dwExtraInfo", ulong_ptr),
-            )
-
-        class INPUT(ctypes.Structure):
-            _fields_ = (("type", wintypes.DWORD), ("mi", MOUSEINPUT))
-
+        MOUSEINPUT, INPUT = mouse_input_types()
         self._MOUSEINPUT = MOUSEINPUT
         self._INPUT = INPUT
+        self._armed = False
         self._INPUT_MOUSE = 0
         self._MOVE = 0x0001
         self._LEFTDOWN = 0x0002
@@ -141,7 +141,14 @@ class Win32MouseBackend:
         self._desktop = detect_virtual_desktop(demo=False)
         return self._desktop
 
+    def set_armed(self, armed: bool) -> None:
+        self._armed = bool(armed)
+        if not self._armed:
+            self.release_all()
+
     def move(self, x: int, y: int) -> None:
+        if not self._armed:
+            return
         # Refresh metrics so a newly attached display is included, then place
         # the cursor in virtual-desktop pixels. SetCursorPos accepts negative
         # coordinates, which Monitor layouts to the left or above the primary use.
@@ -155,6 +162,8 @@ class Win32MouseBackend:
             self._send(abs_x, abs_y, self._MOVE | self._ABSOLUTE | self._VIRTUALDESK)
 
     def button_down(self, button: str) -> None:
+        if not self._armed:
+            return
         flag = self._LEFTDOWN if button == "left" else self._RIGHTDOWN
         self._send(0, 0, flag)
         self._buttons_down.add(button)
@@ -165,10 +174,14 @@ class Win32MouseBackend:
         self._buttons_down.discard(button)
 
     def click(self, button: str) -> None:
+        if not self._armed:
+            return
         self.button_down(button)
         self.button_up(button)
 
     def wheel(self, delta: int) -> None:
+        if not self._armed:
+            return
         self._send(0, 0, self._WHEEL, data=int(delta) & 0xFFFFFFFF)
 
     def release_all(self) -> None:
@@ -185,6 +198,7 @@ class Win32MouseBackend:
         inp.type = self._INPUT_MOUSE
         inp.mi = self._MOUSEINPUT(dx, dy, data, flags, 0, 0)
         self._user32.SendInput(1, self._ctypes.byref(inp), self._ctypes.sizeof(self._INPUT))
+
 
 
 def create_mouse_backend(*, demo: bool = False, force_null: bool = False) -> MouseBackend:
