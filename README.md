@@ -14,17 +14,18 @@ The interface is **AirMenu**: a transparent floating rail of frosted circles wit
 - Enables per-monitor DPI awareness before Tk starts so the cursor can cover the real desktop and Monitor 2.
 - Starts with OS mouse control **paused**. AirMenu still tracks the hand.
 - OS cursor movement and clicks stay off until you enable **Link** (`F8`, `Ctrl+Shift+Space`, or the Link button).
+- The default active zone margin is `0.19`, so moving the hand across the tracking box reaches every edge and corner of the physical screen without pushing the hand out of the webcam frame.
 - Pinch clicks use palm-scaled distances, a short settle time after the hand appears, and reject fists, resting hands, and one-frame glitches.
 
 ## Gestures
 
 | Action | Gesture |
 | --- | --- |
-| Move cursor | Move the palm / index knuckle |
-| Left click | Thumb + index pinch, then release |
-| Click and drag | Hold the thumb + index pinch, move, then release |
+| Move cursor | Index finger up, middle / ring / pinky curled (`Move: Index Up`) |
+| Left click | Thumb + index pinch, then release (`Click: Thumb+Index`) |
+| Click and drag | Hold thumb + middle pinch, move, then release (`Drag: Thumb+Middle`) |
 | Double click | Two quick thumb + index pinches |
-| Right click | Thumb + middle finger pinch |
+| Right click | Thumb + ring finger pinch |
 | Scroll | Two-finger vertical slide (touch mode) |
 | Summon AirMenu | Downward flick with two fingers or an open hand, `F7`, or `Ctrl+Shift+A` |
 | Hide AirMenu | Upward flick, **Hide**, or `F7` |
@@ -43,7 +44,7 @@ The circular rail:
 1. **Apps** (default panel whenever the menu is summoned)
 2. Link / Control
 3. Screens
-4. Quick actions
+4. Macros
 5. Camera mini-window (shown on startup; **Cam** or **×** toggles it)
 6. Calibration, including **Sound Effects** and **Update Now**
 7. Hide
@@ -54,6 +55,10 @@ The circular rail:
 - **Pinned apps**: Browser, File Explorer, Calculator, Notepad, and Terminal by default. **+ Add App** opens a file dialog for `.exe` / `.lnk` / `.bat`. Each pin has a remove button.
 - Demo / Linux mode shows realistic sample open windows so the panel is easy to try without Win32.
 - Original crystalline UI chimes play for summon, dismiss, select, hover, and pinch-click. They are synthesized in-app, and **Sound Effects** is saved in config.
+
+### Macros panel
+
+Tap a macro to fire it at the previously active Windows app. Starter macros: Copy, Paste, Undo, Switch App, New Tab, Close Tab, Screenshot, Play / Pause, and Mute. **+ Add Macro** saves a name and key combo such as `ctrl+shift+t`, `win+d`, `alt+f4`, or `f5`. Each row has a delete `×`. Macros persist in `%APPDATA%\HandMouseController\config.json`.
 
 ## Monitor modes
 
@@ -111,6 +116,7 @@ AirMenu stores these in `%APPDATA%\HandMouseController\config.json`:
 - Dead zone
 - Pinch sensitivity
 - Pinned apps list
+- Macros list
 
 ## Tests
 

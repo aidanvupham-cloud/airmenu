@@ -53,6 +53,33 @@ def map_to_screen(
     return px, py
 
 
+def snap_mapped_pixel(
+    ux: float,
+    uy: float,
+    px: float,
+    py: float,
+    *,
+    left: int,
+    top: int,
+    right: int,
+    bottom: int,
+) -> tuple[int, int]:
+    """Force the active-box edges onto the exact screen / monitor corners."""
+    x = int(round(px))
+    y = int(round(py))
+    if ux <= 0.0:
+        x = int(left)
+    elif ux >= 1.0:
+        x = int(right) - 1
+    if uy <= 0.0:
+        y = int(top)
+    elif uy >= 1.0:
+        y = int(bottom) - 1
+    x = int(left) if x < int(left) else int(right) - 1 if x >= int(right) else x
+    y = int(top) if y < int(top) else int(bottom) - 1 if y >= int(bottom) else y
+    return x, y
+
+
 def active_zone_rect(
     frame_width: int,
     frame_height: int,

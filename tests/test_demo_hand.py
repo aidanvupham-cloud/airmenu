@@ -1,6 +1,6 @@
 from hand_mouse.demo_hand import DemoHandSource
 from hand_mouse.gestures import GestureConfig, GestureStateMachine, MouseEvent, pinch_thresholds
-from hand_mouse.landmarks import INDEX_TIP, MIDDLE_TIP, THUMB_TIP, pinch_ratio
+from hand_mouse.landmarks import INDEX_TIP, MIDDLE_TIP, RING_TIP, THUMB_TIP, pinch_ratio, pointing_pose
 
 
 def test_demo_source_emits_a_full_hand_and_frame():
@@ -18,9 +18,12 @@ def test_demo_pinch_cycle_crosses_click_thresholds():
     for i in range(210):
         sample = source.read(i / 30.0)
         left = pinch_ratio(sample.landmarks, THUMB_TIP, INDEX_TIP)
-        right = pinch_ratio(sample.landmarks, THUMB_TIP, MIDDLE_TIP)
+        drag = pinch_ratio(sample.landmarks, THUMB_TIP, MIDDLE_TIP)
+        right = pinch_ratio(sample.landmarks, THUMB_TIP, RING_TIP)
         left_seen = left_seen or left < on
-        right_seen = right_seen or right < on
+        right_seen = right_seen or drag < on or right < on
+        if sample.timestamp < 1.2:
+            assert pointing_pose(sample.landmarks)
     assert left_seen
     assert right_seen
 

@@ -97,7 +97,9 @@ SIGNATURES: dict[str, Signature] = {
     "user32.GetWindowTextLengthW": Signature((HWND,), ctypes.c_int),
     "user32.GetWindowTextW": Signature((HWND, LPWSTR, ctypes.c_int), ctypes.c_int),
     "user32.GetWindowLongPtrW": Signature((HWND, ctypes.c_int), LONG_PTR),
+    "user32.SetWindowLongPtrW": Signature((HWND, ctypes.c_int, LONG_PTR), LONG_PTR),
     "user32.GetWindowLongW": Signature((HWND, ctypes.c_int), wintypes.LONG),
+    "user32.SetWindowLongW": Signature((HWND, ctypes.c_int, wintypes.LONG), wintypes.LONG),
     "user32.GetWindow": Signature((HWND, UINT), HWND),
     "user32.ShowWindow": Signature((HWND, ctypes.c_int), BOOL),
     "user32.GetWindowThreadProcessId": Signature((HWND, ctypes.c_void_p), DWORD),
@@ -181,8 +183,13 @@ def kernel32():
     return ctypes.windll.kernel32
 
 
-def mouse_input_types():
-    """Return Win32 MOUSEINPUT / INPUT structures with union alignment."""
+def input_types():
+    """Return Win32 MOUSEINPUT / KEYBDINPUT / HARDWAREINPUT / INPUT structures.
+
+    On 64-bit Windows, INPUT must be 40 bytes: DWORD type, 4 bytes of padding,
+    then a union large enough for MOUSEINPUT with ULONG_PTR dwExtraInfo.
+    A too-small struct makes SendInput return 0 without moving the cursor.
+    """
     from ctypes import wintypes
 
     class MOUSEINPUT(ctypes.Structure):
@@ -195,8 +202,28 @@ def mouse_input_types():
             ("dwExtraInfo", ULONG_PTR),
         )
 
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = (
+            ("wVk", wintypes.WORD),
+            ("wScan", wintypes.WORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ULONG_PTR),
+        )
+
+    class HARDWAREINPUT(ctypes.Structure):
+        _fields_ = (
+            ("uMsg", wintypes.DWORD),
+            ("wParamL", wintypes.WORD),
+            ("wParamH", wintypes.WORD),
+        )
+
     class INPUTUNION(ctypes.Union):
-        _fields_ = (("mi", MOUSEINPUT),)
+        _fields_ = (
+            ("mi", MOUSEINPUT),
+            ("ki", KEYBDINPUT),
+            ("hi", HARDWAREINPUT),
+        )
 
     class INPUT(ctypes.Structure):
         _anonymous_ = ("u",)
@@ -205,7 +232,13 @@ def mouse_input_types():
             ("u", INPUTUNION),
         )
 
-    return MOUSEINPUT, INPUT
+    return MOUSEINPUT, KEYBDINPUT, HARDWAREINPUT, INPUT
+
+
+def mouse_input_types():
+    """Return Win32 MOUSEINPUT / INPUT structures with union alignment."""
+    mouse, _key, _hardware, inp = input_types()
+    return mouse, inp
 
 
 def windows_mouse_input_layout() -> tuple[int, int, int]:
@@ -221,8 +254,28 @@ def windows_mouse_input_layout() -> tuple[int, int, int]:
             ("dwExtraInfo", ctypes.c_uint64),
         )
 
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = (
+            ("wVk", ctypes.c_uint16),
+            ("wScan", ctypes.c_uint16),
+            ("dwFlags", ctypes.c_uint32),
+            ("time", ctypes.c_uint32),
+            ("dwExtraInfo", ctypes.c_uint64),
+        )
+
+    class HARDWAREINPUT(ctypes.Structure):
+        _fields_ = (
+            ("uMsg", ctypes.c_uint32),
+            ("wParamL", ctypes.c_uint16),
+            ("wParamH", ctypes.c_uint16),
+        )
+
     class INPUTUNION(ctypes.Union):
-        _fields_ = (("mi", MOUSEINPUT),)
+        _fields_ = (
+            ("mi", MOUSEINPUT),
+            ("ki", KEYBDINPUT),
+            ("hi", HARDWAREINPUT),
+        )
 
     class INPUT(ctypes.Structure):
         _fields_ = (

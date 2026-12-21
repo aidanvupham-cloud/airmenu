@@ -1,4 +1,4 @@
-from tests.helpers import make_hand, with_overrides
+from tests.helpers import make_hand, make_open_palm, with_overrides
 from hand_mouse.landmarks import (
     INDEX_PIP,
     INDEX_TIP,
@@ -50,6 +50,7 @@ def test_two_finger_pose_requires_extended_index_and_middle():
     )
     assert not two_finger_pose(curled)
     # Open palm keeps ring and pinky extended, so it is not a scroll pose.
+    assert not two_finger_pose(make_open_palm())
     assert not two_finger_pose(make_hand())
 
 
@@ -78,11 +79,11 @@ def test_swipe_down_summons_after_quick_travel():
 
 
 def test_open_hand_downward_flick_summons_menu():
-    assert swipe_pose(make_hand())
-    assert not two_finger_pose(make_hand())
+    assert swipe_pose(make_open_palm())
+    assert not two_finger_pose(make_open_palm())
     swipe = SwipeDownSummon()
-    assert not swipe.update(0.00, make_hand()).summoned
-    flicked = swipe.update(0.16, _shift_hand(make_hand(), 0.10))
+    assert not swipe.update(0.00, make_open_palm()).summoned
+    flicked = swipe.update(0.16, _shift_hand(make_open_palm(), 0.10))
     assert flicked.summoned
 
 
@@ -95,8 +96,10 @@ def test_swipe_survives_a_brief_pose_dropout():
 
 
 def test_gesture_readout_reports_swipe_and_tracking():
-    assert gesture_readout(hand_present=True) == "Tracking"
-    assert gesture_readout(hand_present=True, left_pinch=True) == "Pinch"
+    assert gesture_readout(hand_present=True) == "Hand parked"
+    assert gesture_readout(hand_present=True, pointing=True) == "Move: Index Up"
+    assert gesture_readout(hand_present=True, left_pinch=True) == "Click: Thumb+Index"
+    assert gesture_readout(hand_present=True, dragging=True) == "Drag: Thumb+Middle"
     assert gesture_readout(hand_present=True, scrolling=True) == "Scroll"
     assert gesture_readout(hand_present=True, swipe_summon=True) == "Swipe Down -> Menu!"
     assert gesture_readout(hand_present=False) == "Show your hand"

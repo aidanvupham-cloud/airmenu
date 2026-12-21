@@ -3,16 +3,25 @@ from hand_mouse.engine import TrackingEngine
 from hand_mouse.gestures import GestureConfig, GestureStateMachine, MouseEvent, pinch_thresholds
 from hand_mouse.landmarks import (
     INDEX_TIP,
-    MIDDLE_TIP,
     THUMB_TIP,
     hand_ready_for_click,
     is_closed_fist,
     is_resting_hand,
     pinch_ratio,
+    pointing_pose,
 )
 from hand_mouse.mouse_backend import NullMouseBackend
-from hand_mouse.tracker import HandTracker
-from tests.helpers import make_fist, make_hand, make_resting_hand, scale_hand
+from hand_mouse.tracker import TRACKING_CONFIDENCE, HandTracker
+from tests.helpers import (
+    make_drag_pinch,
+    make_fist,
+    make_hand,
+    make_open_palm,
+    make_resting_hand,
+    make_ring_pinch,
+    scale_hand,
+    translate_hand,
+)
 
 
 OS_ACTIONS = {"move", "click", "down", "wheel"}
@@ -25,16 +34,15 @@ def _prod_machine() -> GestureStateMachine:
 
 def _open_after_grace(sm: GestureStateMachine, hand, start: float = 0.0) -> float:
     sm.update(start, hand, paused=False)
-    settled = start + 0.32
+    settled = start + 0.16
     sm.update(settled, hand, paused=False)
     return settled
 
 
 def _confirm_pinch(sm: GestureStateMachine, hand, start: float) -> float:
     sm.update(start, hand, paused=False)
-    sm.update(start + 0.04, hand, paused=False)
-    sm.update(start + 0.08, hand, paused=False)
-    return start + 0.08
+    sm.update(start + 0.06, hand, paused=False)
+    return start + 0.06
 
 
 def _os_actions(mouse: NullMouseBackend) -> list[tuple]:
@@ -117,6 +125,7 @@ def test_closed_fist_does_not_left_or_right_click():
     fist = make_fist()
     assert is_closed_fist(fist)
     assert not hand_ready_for_click(fist)
+    assert not pointing_pose(fist)
     sm = _prod_machine()
     open_hand = make_hand(left_gap=0.90, right_gap=1.10)
     start = _open_after_grace(sm, open_hand)
@@ -156,8 +165,8 @@ def test_single_frame_glitch_does_not_click():
     open_hand = make_hand(left_gap=0.90)
     pinched = make_hand(left_gap=0.12)
     start = _open_after_grace(sm, open_hand)
-    sm.update(start + 0.033, pinched, paused=False)
-    released = sm.update(start + 0.066, open_hand, paused=False)
+    sm.update(start + 0.020, pinched, paused=False)
+    released = sm.update(start + 0.040, open_hand, paused=False)
     assert MouseEvent.LEFT_CLICK not in released.events
     assert MouseEvent.RIGHT_CLICK not in released.events
     assert not released.left_pinch
@@ -168,16 +177,13 @@ def test_newly_entered_hand_within_grace_does_not_click():
     pinched = make_hand(left_gap=0.12)
     open_hand = make_hand(left_gap=0.90)
     sm.update(0.00, pinched, paused=False)
-    sm.update(0.08, pinched, paused=False)
-    sm.update(0.16, pinched, paused=False)
-    released = sm.update(0.22, open_hand, paused=False)
+    sm.update(0.04, pinched, paused=False)
+    released = sm.update(0.08, open_hand, paused=False)
     events = released.events
     assert MouseEvent.LEFT_CLICK not in events
-    # Even after the grace window, a hand that entered pinched must open first.
-    sm.update(0.40, pinched, paused=False)
-    sm.update(0.44, pinched, paused=False)
-    sm.update(0.48, pinched, paused=False)
-    still = sm.update(0.54, open_hand, paused=False)
+    sm.update(0.20, pinched, paused=False)
+    sm.update(0.26, pinched, paused=False)
+    still = sm.update(0.34, open_hand, paused=False)
     assert MouseEvent.LEFT_CLICK not in still.events
 
 
@@ -190,18 +196,20 @@ def test_deliberate_pinch_clicks_drags_and_double_clicks():
     held_at = _confirm_pinch(sm, pinched, start + 0.04)
     clicked = sm.update(held_at + 0.06, open_hand, paused=False)
     assert MouseEvent.LEFT_CLICK in clicked.events
+    assert MouseEvent.LEFT_DOWN not in clicked.events
 
     sm.update(held_at + 0.16, open_hand, paused=False)
+    drag_hand = make_drag_pinch()
     drag_start = held_at + 0.20
-    _confirm_pinch(sm, pinched, drag_start)
-    dragging = sm.update(drag_start + 0.22, pinched, paused=False)
+    _confirm_pinch(sm, drag_hand, drag_start)
+    dragging = sm.update(drag_start + 0.14, drag_hand, paused=False)
     assert dragging.dragging
-    assert MouseEvent.LEFT_DOWN in dragging.events
-    dropped = sm.update(drag_start + 0.28, open_hand, paused=False)
+    assert dragging.status.value == "Dragging"
+    dropped = sm.update(drag_start + 0.22, open_hand, paused=False)
     assert MouseEvent.LEFT_UP in dropped.events
 
-    sm.update(drag_start + 0.40, open_hand, paused=False)
-    first_hold = _confirm_pinch(sm, pinched, drag_start + 0.44)
+    sm.update(drag_start + 0.34, open_hand, paused=False)
+    first_hold = _confirm_pinch(sm, pinched, drag_start + 0.38)
     first = sm.update(first_hold + 0.05, open_hand, paused=False)
     assert MouseEvent.LEFT_CLICK in first.events
     sm.update(first_hold + 0.14, open_hand, paused=False)
@@ -214,27 +222,12 @@ def test_deliberate_pinch_clicks_drags_and_double_clicks():
 def test_right_pinch_still_works_when_deliberate():
     sm = _prod_machine()
     open_hand = make_hand(left_gap=0.95, right_gap=1.10)
-    pinched = make_hand(left_gap=0.95, right_gap=0.14)
+    pinched = make_ring_pinch()
     start = _open_after_grace(sm, open_hand)
     held_at = _confirm_pinch(sm, pinched, start + 0.04)
     released = sm.update(held_at + 0.06, open_hand, paused=False)
     assert MouseEvent.RIGHT_CLICK in released.events
     assert MouseEvent.LEFT_CLICK not in released.events
-
-
-def test_loose_middle_pinch_is_rejected_by_tighter_right_threshold():
-    sm = _prod_machine()
-    on, off = pinch_thresholds(0.55)
-    open_hand = make_hand(left_gap=0.95, right_gap=1.10)
-    # Closer than the old shared threshold, but not a deliberate middle pinch.
-    loose = make_hand(left_gap=0.95, right_gap=min(on - 0.02, 0.34))
-    assert pinch_ratio(loose, THUMB_TIP, MIDDLE_TIP) < on
-    assert pinch_ratio(loose, THUMB_TIP, MIDDLE_TIP) > sm.config.right_pinch_on()
-    start = _open_after_grace(sm, open_hand)
-    _confirm_pinch(sm, loose, start + 0.04)
-    released = sm.update(start + 0.20, open_hand, paused=False)
-    assert MouseEvent.RIGHT_CLICK not in released.events
-    _ = off
 
 
 def test_overlay_guard_blocks_os_clicks_under_the_menu():
@@ -247,10 +240,98 @@ def test_overlay_guard_blocks_os_clicks_under_the_menu():
     assert not any(item[0] in {"click", "down"} for item in mouse.history)
 
 
-def test_tracker_confidence_rejects_weak_detections():
+def test_tracker_confidence_matches_working_v1_level():
     import inspect
 
     body = inspect.getsource(HandTracker.__init__)
-    assert "min_hand_detection_confidence=0.61" in body
-    assert "min_hand_presence_confidence=0.61" in body
-    assert "min_tracking_confidence=0.61" in body
+    assert "TRACKING_CONFIDENCE" in body
+    assert TRACKING_CONFIDENCE == 0.55
+    assert 0.50 <= TRACKING_CONFIDENCE <= 0.55
+
+
+def test_index_only_up_moves_cursor_open_palm_and_fist_do_not():
+    pointing = make_hand()
+    palm = make_open_palm()
+    fist = make_fist()
+    assert pointing_pose(pointing)
+    assert not pointing_pose(palm)
+    assert not pointing_pose(fist)
+
+    mouse = NullMouseBackend()
+    engine = TrackingEngine(AppConfig(), demo=True, mouse=mouse)
+    engine.set_paused(False)
+
+    engine._demo_source.read = lambda timestamp: type(
+        "Sample",
+        (),
+        {"frame_bgr": __import__("numpy").zeros((480, 640, 3), dtype="uint8"), "landmarks": pointing},
+    )()
+    engine._step(0.00)
+    engine._demo_source.read = lambda timestamp: type(
+        "Sample",
+        (),
+        {
+            "frame_bgr": __import__("numpy").zeros((480, 640, 3), dtype="uint8"),
+            "landmarks": translate_hand(pointing, 0.08, 0.00),
+        },
+    )()
+    engine._step(0.08)
+    moves = [item for item in mouse.history if item and item[0] == "move"]
+    assert len(moves) >= 2
+    parked = moves[-1]
+
+    mouse.history.clear()
+    engine._demo_source.read = lambda timestamp: type(
+        "Sample",
+        (),
+        {"frame_bgr": __import__("numpy").zeros((480, 640, 3), dtype="uint8"), "landmarks": palm},
+    )()
+    engine._step(0.16)
+    engine._demo_source.read = lambda timestamp: type(
+        "Sample",
+        (),
+        {
+            "frame_bgr": __import__("numpy").zeros((480, 640, 3), dtype="uint8"),
+            "landmarks": translate_hand(palm, 0.10, 0.04),
+        },
+    )()
+    engine._step(0.24)
+    assert [item for item in mouse.history if item and item[0] == "move"] == []
+
+    engine._demo_source.read = lambda timestamp: type(
+        "Sample",
+        (),
+        {"frame_bgr": __import__("numpy").zeros((480, 640, 3), dtype="uint8"), "landmarks": fist},
+    )()
+    engine._step(0.32)
+    assert [item for item in mouse.history if item and item[0] == "move"] == []
+    _ = parked
+
+
+def test_thumb_middle_drag_moves_cursor_and_releases():
+    mouse = NullMouseBackend()
+    engine = TrackingEngine(AppConfig(), demo=True, mouse=mouse)
+    engine.set_paused(False)
+    open_hand = make_hand()
+    drag = make_drag_pinch()
+    frames = [
+        (0.00, open_hand),
+        (0.16, open_hand),
+        (0.20, drag),
+        (0.28, drag),
+        (0.36, translate_hand(drag, 0.10, 0.00)),
+        (0.44, open_hand),
+    ]
+    for timestamp, hand in frames:
+        engine._demo_source.read = lambda timestamp, hand=hand: type(
+            "Sample",
+            (),
+            {"frame_bgr": __import__("numpy").zeros((480, 640, 3), dtype="uint8"), "landmarks": hand},
+        )()
+        engine._step(timestamp)
+    kinds = [item[0] for item in mouse.history]
+    assert "down" in kinds
+    assert "up" in kinds
+    down_at = kinds.index("down")
+    up_at = kinds.index("up")
+    assert any(item[0] == "move" for item in mouse.history[down_at:up_at])

@@ -23,7 +23,7 @@ from hand_mouse.gestures import (
     pinch_thresholds,
 )
 from hand_mouse.landmarks import Landmark, pointer_point
-from hand_mouse.mapping import map_normalized
+from hand_mouse.mapping import map_normalized, snap_mapped_pixel
 from hand_mouse.model_download import ensure_model
 from hand_mouse.monitors import (
     MONITOR_EDGE_JUMP,
@@ -55,6 +55,8 @@ class PreviewState:
     right_pinch: bool = False
     dragging: bool = False
     approaching: bool = False
+    pointing: bool = False
+    cursor_can_move: bool = False
     cursor_locked: bool = False
     cursor: tuple[int, int] | None = None
     hud_cursor: tuple[float, float] | None = None
@@ -122,6 +124,7 @@ class TrackingEngine:
         self._edge_jump.set_monitor(start_monitor)
         self._fps = 0.0
         self._last_frame_time: float | None = None
+        self._parked_cursor: tuple[int, int] | None = None
         self._screen = (width, self._desktop.height)
 
     @property
@@ -148,6 +151,8 @@ class TrackingEngine:
                 right_pinch=preview.right_pinch,
                 dragging=preview.dragging,
                 approaching=preview.approaching,
+                pointing=preview.pointing,
+                cursor_can_move=preview.cursor_can_move,
                 cursor_locked=preview.cursor_locked,
                 cursor=preview.cursor,
                 hud_cursor=preview.hud_cursor,
@@ -263,9 +268,18 @@ class TrackingEngine:
                 self._set_model_status("Demo feed — synthetic hand")
 
             while not self._stop.is_set():
-                started = time.perf_counter()
-                self._step(started)
-                elapsed = time.perf_counter() - started
+                started = time.monotonic()
+                try:
+                    self._step(started)
+                except Exception as exc:
+                    print(f"AirMenu tracking: {exc}", flush=True)
+                    with self._lock:
+                        self._preview.error = str(exc)
+                    if not self.demo:
+                        self._recover_camera()
+                    time.sleep(0.04)
+                    continue
+                elapsed = time.monotonic() - started
                 time.sleep(max(0.0, (1.0 / 30.0) - elapsed))
         except Exception as exc:
             self.mouse.release_all()
@@ -335,6 +349,7 @@ class TrackingEngine:
             swipe_summon=swipe.summoned,
             swipe_dismiss=swipe.dismissed,
             swipe_flash=swipe_flash,
+            pointing=gesture.pointing,
         )
         control = self._apply_control(timestamp, landmarks, gesture, config, scrolling=scroll.active)
         if not self._paused:
@@ -372,6 +387,8 @@ class TrackingEngine:
                 right_pinch=gesture.right_pinch,
                 dragging=gesture.dragging,
                 approaching=gesture.approaching,
+                pointing=gesture.pointing,
+                cursor_can_move=gesture.cursor_can_move,
                 cursor_locked=control["locked"],
                 cursor=control["cursor"],
                 hud_cursor=control["hud"],
@@ -405,7 +422,9 @@ class TrackingEngine:
         }
         if landmarks is None or not gesture.hand_present:
             self._pinch_lock.reset()
-            return empty
+            parked = dict(empty)
+            parked["cursor"] = self._parked_cursor
+            return parked
 
         nx, ny = pointer_point(landmarks, anchor_mode=config.anchor_mode)
         ux, uy = map_normalized(nx, ny, margin=config.active_zone_margin, mirror=False)
@@ -414,9 +433,20 @@ class TrackingEngine:
         mode = config.monitor_mode
         edge_charge = 0.0
         edge_direction = None
+        jumped = False
         if mode == MONITOR_SPAN:
             px, py = map_unit_to_desktop(ux, uy, self._desktop)
             monitor_index = self._desktop.monitor_at(px, py).index
+            px, py = snap_mapped_pixel(
+                ux,
+                uy,
+                px,
+                py,
+                left=self._desktop.x,
+                top=self._desktop.y,
+                right=self._desktop.right,
+                bottom=self._desktop.bottom,
+            )
         else:
             if mode == MONITOR_LOCK:
                 self._edge_jump.set_monitor(config.locked_monitor)
@@ -427,17 +457,65 @@ class TrackingEngine:
                 self._desktop,
                 enabled=(mode == MONITOR_EDGE_JUMP),
             )
-            px, py = jump.cursor if jump.cursor is not None else map_unit_to_rect(
-                ux, uy, self._desktop.monitor_by_index(self._edge_jump.monitor_index)
-            )
+            monitor = self._desktop.monitor_by_index(jump.monitor_index)
+            px, py = jump.cursor if jump.cursor is not None else map_unit_to_rect(ux, uy, monitor)
+            if not jump.jumped:
+                px, py = snap_mapped_pixel(
+                    ux,
+                    uy,
+                    px,
+                    py,
+                    left=monitor.x,
+                    top=monitor.y,
+                    right=monitor.right,
+                    bottom=monitor.bottom,
+                )
             monitor_index = jump.monitor_index
             edge_charge = jump.charge
             edge_direction = jump.direction
+            jumped = bool(jump.jumped)
             if jump.jumped:
                 config.locked_monitor = monitor_index
                 self._smoother.reset()
 
+        can_move = bool(gesture.cursor_can_move) and not scrolling
+        if not can_move:
+            parked = self._parked_cursor
+            return {
+                "cursor": parked,
+                "hud": (ux, uy),
+                "locked": False,
+                "pinch_percent": pinch_percent,
+                "anchor": (nx, ny),
+                "monitor_index": monitor_index,
+                "edge_charge": edge_charge,
+                "edge_direction": edge_direction,
+            }
+
         sx, sy = self._smoother.update(float(px), float(py), timestamp)
+        if mode == MONITOR_SPAN:
+            sx, sy = snap_mapped_pixel(
+                ux,
+                uy,
+                sx,
+                sy,
+                left=self._desktop.x,
+                top=self._desktop.y,
+                right=self._desktop.right,
+                bottom=self._desktop.bottom,
+            )
+        elif not jumped:
+            monitor = self._desktop.monitor_by_index(monitor_index)
+            sx, sy = snap_mapped_pixel(
+                ux,
+                uy,
+                sx,
+                sy,
+                left=monitor.x,
+                top=monitor.y,
+                right=monitor.right,
+                bottom=monitor.bottom,
+            )
         lock = self._pinch_lock.update(
             sx,
             sy,
@@ -447,11 +525,12 @@ class TrackingEngine:
             dragging=gesture.dragging,
         )
         cursor = (int(round(lock.x)), int(round(lock.y)))
+        self._parked_cursor = cursor
         if scrolling:
             # Two-finger scroll locks pointer motion so the swipe stays clean.
             pass
         elif not self._paused:
-            # Keep the OS cursor parked while the pre-pinch lock is engaged.
+            # LIVE / F8 arms the backend; pointing or dragging moves every frame.
             self.mouse.move(*cursor)
 
         return {
@@ -506,6 +585,17 @@ class TrackingEngine:
                 self._camera.close()
             self._open_camera()
         except Exception as exc:
+            with self._lock:
+                self._preview.error = str(exc)
+
+    def _recover_camera(self) -> None:
+        try:
+            if self._camera is None:
+                self._open_camera()
+            else:
+                self._camera.open()
+        except Exception as exc:
+            print(f"AirMenu camera: reopen failed: {exc}", flush=True)
             with self._lock:
                 self._preview.error = str(exc)
 

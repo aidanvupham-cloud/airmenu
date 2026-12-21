@@ -121,6 +121,7 @@ class Win32MouseBackend:
         self._MOUSEINPUT = MOUSEINPUT
         self._INPUT = INPUT
         self._armed = False
+        self._input_size = int(ctypes.sizeof(INPUT))
         self._INPUT_MOUSE = 0
         self._MOVE = 0x0001
         self._LEFTDOWN = 0x0002
@@ -158,6 +159,7 @@ class Win32MouseBackend:
         px = desktop.x if px < desktop.x else desktop.right - 1 if px >= desktop.right else px
         py = desktop.y if py < desktop.y else desktop.bottom - 1 if py >= desktop.bottom else py
         if not self._user32.SetCursorPos(px, py):
+            _log_win32("SetCursorPos", f" ({px}, {py})")
             abs_x, abs_y = normalize_virtual(px, py, desktop)
             self._send(abs_x, abs_y, self._MOVE | self._ABSOLUTE | self._VIRTUALDESK)
 
@@ -197,7 +199,13 @@ class Win32MouseBackend:
         inp = self._INPUT()
         inp.type = self._INPUT_MOUSE
         inp.mi = self._MOUSEINPUT(dx, dy, data, flags, 0, 0)
-        self._user32.SendInput(1, self._ctypes.byref(inp), self._ctypes.sizeof(self._INPUT))
+        sent = int(self._user32.SendInput(1, self._ctypes.byref(inp), self._input_size) or 0)
+        if sent != 1:
+            _log_win32("SendInput", f" mouse flags=0x{int(flags):04x} size={self._input_size}")
+
+
+def _log_win32(call: str, detail: str = "") -> None:
+    print(f"AirMenu Win32: {call} failed{detail}", flush=True)
 
 
 

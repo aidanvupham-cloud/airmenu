@@ -138,10 +138,13 @@ def fingertips_near_palm(landmarks: Sequence[Landmark], *, limit: float = 0.92) 
 
 
 def is_closed_fist(landmarks: Sequence[Landmark]) -> bool:
-    """True when most fingertips are curled into the palm."""
+    """True when most fingertips, including the index, are curled into the palm."""
     if len(landmarks) < 21:
         return False
-    return fingertips_near_palm(landmarks, limit=0.88) >= 3
+    palm = _palm_point(landmarks)
+    scale = hand_scale(landmarks)
+    index_tucked = distance(landmarks[INDEX_TIP], palm) <= 0.95 * scale
+    return index_tucked and fingertips_near_palm(landmarks, limit=0.88) >= 3
 
 
 def is_resting_hand(landmarks: Sequence[Landmark]) -> bool:
@@ -155,6 +158,9 @@ def is_resting_hand(landmarks: Sequence[Landmark]) -> bool:
     near = fingertips_near_palm(landmarks, limit=0.98)
     thumb_near = distance(landmarks[THUMB_TIP], palm) <= 0.90 * scale
     index_near = distance(landmarks[INDEX_TIP], palm) <= 1.00 * scale
+    # A pointing hand keeps the index extended, so it is never "resting".
+    if not index_near:
+        return False
     return near >= 2 and thumb_near and index_near
 
 
@@ -164,6 +170,33 @@ def hand_is_sideways(landmarks: Sequence[Landmark]) -> bool:
         return False
     scale = hand_scale(landmarks)
     return palm_width(landmarks) < MIN_PALM_WIDTH_RATIO * scale
+
+
+def finger_extended(
+    landmarks: Sequence[Landmark],
+    tip: int,
+    pip: int,
+    *,
+    ratio: float = 1.08,
+) -> bool:
+    wrist = landmarks[WRIST]
+    return distance(landmarks[tip], wrist) > distance(landmarks[pip], wrist) * ratio
+
+
+def pointing_pose(landmarks: Sequence[Landmark] | None) -> bool:
+    """Index finger up, middle / ring / pinky curled — the move-mouse pose.
+
+    Curl checks stay relaxed so a natural pointing hand still counts.
+    """
+    if landmarks is None or len(landmarks) < 21:
+        return False
+    if is_closed_fist(landmarks):
+        return False
+    index_up = finger_extended(landmarks, INDEX_TIP, INDEX_PIP, ratio=1.03)
+    middle_down = not finger_extended(landmarks, MIDDLE_TIP, MIDDLE_PIP, ratio=1.12)
+    ring_down = not finger_extended(landmarks, RING_TIP, RING_PIP, ratio=1.12)
+    pinky_down = not finger_extended(landmarks, PINKY_TIP, PINKY_PIP, ratio=1.12)
+    return index_up and middle_down and ring_down and pinky_down
 
 
 def hand_ready_for_click(landmarks: Sequence[Landmark] | None) -> bool:

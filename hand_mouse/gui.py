@@ -8,7 +8,7 @@ import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog
+from tkinter import filedialog, simpledialog
 
 import cv2
 from PIL import Image, ImageTk
@@ -32,8 +32,14 @@ from hand_mouse.config import (
     save_config,
     user_data_dir,
 )
-from hand_mouse.desktop_actions import ActionLog
 from hand_mouse.engine import TrackingEngine
+from hand_mouse.macros import (
+    NullKeyboardBackend,
+    add_macro,
+    create_keyboard_backend,
+    execute_macro,
+    remove_macro,
+)
 from hand_mouse.hotkeys import HotkeyListener
 from hand_mouse.landmarks import ANCHOR_INDEX, ANCHOR_PALM
 from hand_mouse.menu_layout import (
@@ -80,7 +86,7 @@ RAIL_ITEMS = (
     ("apps", "Apps"),
     ("control", "Link"),
     ("displays", "Screens"),
-    ("actions", "Quick"),
+    ("actions", "Macros"),
     ("camera", "Cam"),
     ("calibration", "Tune"),
     ("close", "Hide"),
@@ -123,8 +129,10 @@ class HandMouseApp(tk.Tk):
         )
         self._camera_user_moved = False
         self._camera_drag: tuple[int, int] | None = None
-        self.actions = ActionLog()
+        self.keyboard = NullKeyboardBackend() if demo or sys.platform != "win32" else create_keyboard_backend()
         self.app_log = AppActionLog()
+        self._macros_scroll = 0
+        self._target_hwnd: int | None = None
         self._open_windows = []
         self._windows_at = 0.0
         self._apps_scroll = 0
@@ -224,6 +232,7 @@ class HandMouseApp(tk.Tk):
             self.overlay.bind("<F7>", lambda _e: self._toggle_menu())
             self.overlay.bind("<Escape>", lambda _e: self._collapse_menu())
             self.overlay.withdraw()
+            self._apply_noactivate(self.overlay)
 
         self._build_camera_mini()
 
@@ -310,6 +319,7 @@ class HandMouseApp(tk.Tk):
         self.camera_menu_btn.pack(side="left", fill="x", expand=True)
         self.camera_win.geometry(geometry_string(CAMERA_MINI_W, CAMERA_MINI_H, 40, 40))
         self.camera_win.withdraw()
+        self._apply_noactivate(self.camera_win)
 
     def _camera_drag_start(self, event) -> None:
         self._camera_drag = (event.x_root - self.camera_win.winfo_x(), event.y_root - self.camera_win.winfo_y())
@@ -525,6 +535,7 @@ class HandMouseApp(tk.Tk):
         if self._closing:
             return
         preview = self.engine.snapshot()
+        self._remember_target_window()
         if preview.swipe_summon and not self.menu.open:
             self._summon_menu()
         elif preview.swipe_dismiss and self.menu.open:
@@ -634,7 +645,7 @@ class HandMouseApp(tk.Tk):
             "apps": "Apps",
             "control": "Control",
             "displays": "Displays",
-            "actions": "Quick actions",
+            "actions": "Macros",
             "camera": "Camera",
             "calibration": "Calibration",
         }
@@ -710,14 +721,15 @@ class HandMouseApp(tk.Tk):
         lines = [
             f"Status   {preview.status}",
             f"Hand     {'yes' if preview.hand_present else 'no'}",
+            f"Move     {'Index Up' if preview.pointing or preview.dragging else 'parked'}",
             f"Pinch    {preview.pinch_percent * 100:4.0f}%",
             f"Lock     {'yes' if preview.cursor_locked else 'no'}",
-            f"Scroll   {'yes' if preview.scrolling else 'no'}",
-            f"Touch    {'on' if self.config_data.touch_mode else 'off'}",
-            f"Anchor   {self.config_data.anchor_mode}",
+            "Move: Index Up",
+            "Click: Thumb+Index",
+            "Drag: Thumb+Middle",
         ]
         for i, line in enumerate(lines):
-            self.canvas.create_text(x + 22, y + 140 + i * 26, text=line, fill=INK, anchor="w", font=(FAMILY, 11))
+            self.canvas.create_text(x + 22, y + 132 + i * 22, text=line, fill=INK, anchor="w", font=(FAMILY, 11))
         self._toggle_row(x, y + 340, w, "Touch mode", self.config_data.touch_mode, "touch")
         self._toggle_row(x, y + 382, w, "Two-finger scroll", self.config_data.scroll_enabled, "scroll")
         self._toggle_row(x, y + 424, w, "Sound Effects", self.config_data.sound_enabled, "sound")
@@ -754,19 +766,23 @@ class HandMouseApp(tk.Tk):
             self._hit(x + 18, ry, x + w - 18, ry + 46, "monitor", monitor.index)
 
     def _draw_actions_panel(self, x: float, y: float, w: float) -> None:
-        actions = (
-            ("play_pause", "Play / Pause"),
-            ("vol_up", "Volume up"),
-            ("vol_down", "Volume down"),
-            ("mute", "Mute"),
-            ("alt_tab", "Alt + Tab"),
-            ("show_desktop", "Show desktop"),
-        )
-        for i, (action, label) in enumerate(actions):
-            ry = y + 70 + i * 48
-            self.canvas.create_rectangle(x + 18, ry, x + w - 18, ry + 40, fill=ROW, outline=LINE)
-            self.canvas.create_text(x + w / 2, ry + 20, text=label, fill=INK, font=(FAMILY, 12))
-            self._hit(x + 18, ry, x + w - 18, ry + 40, "action", action)
+        macros = list(self.config_data.macros)
+        row_h = 34
+        visible = 11
+        start = min(self._macros_scroll, max(len(macros) - visible, 0))
+        shown = macros[start : start + visible]
+        for i, macro in enumerate(shown):
+            ry = y + 58 + i * row_h
+            self.canvas.create_rectangle(x + 18, ry, x + w - 18, ry + 30, fill=ROW, outline=LINE)
+            label = f"{macro.get('name', 'Macro')}   {macro.get('combo', '')}"
+            self.canvas.create_text(x + 28, ry + 15, text=label, fill=INK, anchor="w", font=(FAMILY, 10))
+            self.canvas.create_text(x + w - 30, ry + 15, text="×", fill="#B85C4A", font=(FAMILY, 12, "bold"))
+            self._hit(x + 18, ry, x + w - 48, ry + 30, "macro", start + i)
+            self._hit(x + w - 46, ry, x + w - 18, ry + 30, "delete_macro", start + i)
+        add_y = y + 58 + min(len(shown), visible) * row_h + 6
+        self.canvas.create_rectangle(x + 18, add_y, x + w - 18, add_y + 32, fill=ROW_ACTIVE, outline=GOLD)
+        self.canvas.create_text(x + w / 2, add_y + 16, text="+ Add Macro", fill=GOLD_DEEP, font=(FAMILY, 11, "bold"))
+        self._hit(x + 18, add_y, x + w - 18, add_y + 32, "add_macro", None)
 
     def _draw_camera_panel(self, preview, x: float, y: float, w: float) -> None:
         state = "visible" if self.menu.camera_visible else "hidden"
@@ -914,9 +930,11 @@ class HandMouseApp(tk.Tk):
         self._hover_key = key if action else None
 
     def _on_wheel(self, event) -> None:
-        if self.menu.panel != "apps":
-            return
-        self._scroll_apps(-1 if event.delta > 0 else 1)
+        delta = -1 if event.delta > 0 else 1
+        if self.menu.panel == "apps":
+            self._scroll_apps(delta)
+        elif self.menu.panel == "actions":
+            self._macros_scroll = max(0, self._macros_scroll + delta)
 
     def _scroll_apps(self, delta: int) -> None:
         if self.menu.panel != "apps":
@@ -1014,7 +1032,7 @@ class HandMouseApp(tk.Tk):
             self._toggle_camera()
             return
         if action == "next_camera":
-            self._cameras = list_cameras() or [0]
+            self._cameras = list_cameras(skip_index=self.config_data.camera_index) or [0]
             try:
                 pos = self._cameras.index(self.config_data.camera_index)
             except ValueError:
@@ -1037,10 +1055,19 @@ class HandMouseApp(tk.Tk):
             self.sounds.play("select")
             self._toast_msg(f"Display {index}")
             return
-        if action == "action":
+        if action == "macro":
             self.sounds.play("select")
-            self.actions.run(str(payload))
-            self._toast_msg(str(payload).replace("_", " "))
+            self._run_macro(int(payload))
+            return
+        if action == "delete_macro":
+            self.sounds.play("select")
+            self.config_data.macros = remove_macro(self.config_data.macros, int(payload))
+            self._queue_save()
+            self._toast_msg("Removed macro")
+            return
+        if action == "add_macro":
+            self.sounds.play("select")
+            self._add_macro()
             return
         if action == "check_update":
             self._start_update(apply=False)
@@ -1078,6 +1105,86 @@ class HandMouseApp(tk.Tk):
         else:
             self._update_status = message or "Update failed"
         self._toast_msg(self._update_status)
+
+    def _apply_noactivate(self, window) -> None:
+        if sys.platform != "win32" or window is None:
+            return
+        try:
+            import ctypes
+
+            from hand_mouse.win32 import configure_win32
+
+            configure_win32()
+            window.update_idletasks()
+            hwnd = int(window.winfo_id())
+            user32 = ctypes.windll.user32
+            getter = getattr(user32, "GetWindowLongPtrW", None) or user32.GetWindowLongW
+            setter = getattr(user32, "SetWindowLongPtrW", None) or user32.SetWindowLongW
+            style = int(getter(hwnd, -20))
+            setter(hwnd, -20, style | 0x08000000 | 0x00000080)
+        except Exception:
+            pass
+
+    def _own_hwnds(self) -> set[int]:
+        hwnds: set[int] = set()
+        for widget in (self, self.camera_win, self.overlay, self.backdrop):
+            if widget is None:
+                continue
+            try:
+                hwnds.add(int(widget.winfo_id()))
+            except Exception:
+                pass
+        return hwnds
+
+    def _remember_target_window(self) -> None:
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+
+            from hand_mouse.win32 import configure_win32
+
+            configure_win32()
+            hwnd = int(ctypes.windll.user32.GetForegroundWindow() or 0)
+        except Exception:
+            return
+        if hwnd and hwnd not in self._own_hwnds():
+            self._target_hwnd = hwnd
+
+    def _run_macro(self, index: int) -> None:
+        macros = list(self.config_data.macros)
+        if not (0 <= index < len(macros)):
+            return
+        macro = macros[index]
+        try:
+            execute_macro(
+                str(macro.get("combo") or ""),
+                backend=self.keyboard,
+                target_hwnd=self._target_hwnd,
+            )
+            self._toast_msg(str(macro.get("name") or "Macro"))
+        except Exception as exc:
+            self._toast_msg(str(exc))
+
+    def _add_macro(self) -> None:
+        parent = self.overlay or self.backdrop or self
+        name = simpledialog.askstring("Add Macro", "Macro name:", parent=parent)
+        if not name:
+            return
+        combo = simpledialog.askstring(
+            "Add Macro",
+            "Key combo (ctrl+shift+t, win+d, alt+f4, f5):",
+            parent=parent,
+        )
+        if not combo:
+            return
+        try:
+            self.config_data.macros = add_macro(self.config_data.macros, name, combo)
+        except Exception as exc:
+            self._toast_msg(str(exc))
+            return
+        self._queue_save()
+        self._toast_msg(f"Added {name.strip()}")
 
     def _add_app(self) -> None:
         parent = self.overlay or self.backdrop or self

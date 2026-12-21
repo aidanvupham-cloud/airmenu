@@ -20,6 +20,7 @@ from hand_mouse.win32 import (
     as_unsigned_pointer,
     configure_dll,
     fits_pointer,
+    input_types,
     pointer_bits,
     windows_mouse_input_layout,
 )
@@ -126,3 +127,16 @@ def test_windows_sendinput_layout_is_64_bit_aligned():
     assert mouse_size == 32
     assert input_size == 40
     assert mi_offset == 8
+    mouse, keybd, hardware, inp = input_types()
+    packed = inp()
+    packed.type = 1
+    packed.ki = keybd(0x11, 0, 0, 0, 0)
+    assert packed.ki.wVk == 0x11
+    packed.mi = mouse(1, 2, 0, 0, 0, 0)
+    assert packed.mi.dx == 1
+    _ = hardware
+    import sys
+
+    if sys.platform == "win32" and ctypes.sizeof(ctypes.c_void_p) == 8:
+        assert ctypes.sizeof(mouse) == 32
+        assert ctypes.sizeof(inp) == 40

@@ -22,3 +22,14 @@ def test_linux_and_demo_use_null_backend():
     if sys.platform != "win32":
         backend = create_mouse_backend(demo=False)
         assert isinstance(backend, NullMouseBackend)
+
+
+def test_os_mouse_live_moves_immediately_when_armed():
+    mouse = NullMouseBackend()
+    mouse.set_armed(False)
+    mouse.move(40, 50)
+    assert ("move", 40, 50) not in mouse.history
+    mouse.set_armed(True)
+    mouse.move(40, 50)
+    mouse.move(80, 90)
+    assert mouse.history[-2:] == [("move", 40, 50), ("move", 80, 90)]

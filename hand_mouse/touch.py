@@ -15,23 +15,11 @@ from hand_mouse.landmarks import (
     RING_PIP,
     RING_TIP,
     THUMB_TIP,
-    WRIST,
     Landmark,
-    distance,
+    finger_extended,
     palm_center,
     pinch_ratio,
 )
-
-
-def finger_extended(
-    landmarks: Sequence[Landmark],
-    tip: int,
-    pip: int,
-    *,
-    ratio: float = 1.08,
-) -> bool:
-    wrist = landmarks[WRIST]
-    return distance(landmarks[tip], wrist) > distance(landmarks[pip], wrist) * ratio
 
 
 def two_finger_pose(landmarks: Sequence[Landmark], *, pinch_limit: float = 0.55) -> bool:
@@ -222,6 +210,7 @@ def gesture_readout(
     swipe_summon: bool = False,
     swipe_dismiss: bool = False,
     swipe_flash: str | None = None,
+    pointing: bool = False,
 ) -> str:
     if swipe_flash:
         return swipe_flash
@@ -232,13 +221,15 @@ def gesture_readout(
     if scrolling:
         return "Scroll"
     if dragging:
-        return "Drag"
+        return "Drag: Thumb+Middle"
     if left_pinch:
-        return "Pinch"
+        return "Click: Thumb+Index"
     if right_pinch:
-        return "Right Pinch"
+        return "Right Click: Thumb+Ring"
+    if pointing:
+        return "Move: Index Up"
     if hand_present:
-        return "Tracking"
+        return "Hand parked"
     return "Show your hand"
 
 

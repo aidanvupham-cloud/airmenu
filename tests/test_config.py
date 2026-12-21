@@ -76,6 +76,8 @@ def test_new_settings_default_to_anti_drift_and_edge_jump():
     assert cfg.pinch_lock is True
     assert cfg.monitor_mode == "edge_jump"
     assert cfg.show_camera_on_start is True
+    assert 0.18 <= cfg.active_zone_margin <= 0.20
+    assert cfg.macros[0]["name"] == "Copy"
 
 
 def test_invalid_anchor_and_monitor_modes_are_clamped(tmp_path: Path):

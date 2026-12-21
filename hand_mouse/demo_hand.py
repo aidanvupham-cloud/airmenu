@@ -10,7 +10,7 @@ import numpy as np
 from hand_mouse.landmarks import Landmark
 
 
-# Canonical open-palm layout in normalized hand space (origin near the wrist).
+# Pointing-pose layout: index up, other fingers curled. Origin near the wrist.
 _BASE_HAND: tuple[tuple[float, float], ...] = (
     (0.00, 0.00),  # wrist
     (-0.10, -0.08),
@@ -22,17 +22,17 @@ _BASE_HAND: tuple[tuple[float, float], ...] = (
     (-0.11, -0.46),
     (-0.12, -0.56),  # index tip
     (0.00, -0.24),
-    (0.00, -0.40),
-    (0.00, -0.52),
-    (0.00, -0.62),  # middle tip
+    (0.00, -0.34),
+    (-0.01, -0.26),
+    (-0.02, -0.16),  # middle tip, curled
     (0.08, -0.22),
-    (0.10, -0.36),
-    (0.11, -0.46),
-    (0.12, -0.54),  # ring tip
+    (0.10, -0.32),
+    (0.12, -0.24),
+    (0.14, -0.14),  # ring tip, curled
     (0.16, -0.18),
-    (0.20, -0.30),
-    (0.22, -0.38),
-    (0.24, -0.46),  # pinky tip
+    (0.18, -0.28),
+    (0.20, -0.20),
+    (0.22, -0.12),  # pinky tip, curled
 )
 
 
@@ -44,7 +44,7 @@ class DemoSample:
 
 
 class DemoHandSource:
-    """Animated hand that sweeps the frame and periodically pinches."""
+    """Animated pointing hand that sweeps the frame and periodically pinches."""
 
     def __init__(self, width: int = 640, height: int = 480) -> None:
         self.width = width
@@ -65,18 +65,16 @@ class DemoHandSource:
         cy = 0.58 + 0.12 * math.sin(t * 0.90 + 0.4)
         scale = 0.42
 
-        # Pinch cycle: open, left pinch, open, right pinch.
         cycle = t % 6.0
         left_pinch = 1.55 <= cycle <= 2.05 or 3.55 <= cycle <= 3.78 or 3.95 <= cycle <= 4.18
-        right_pinch = 5.05 <= cycle <= 5.45
         drag_hold = 2.35 <= cycle <= 3.15
+        right_pinch = 5.05 <= cycle <= 5.45
 
         points: list[Landmark] = []
         for index, (hx, hy) in enumerate(_BASE_HAND):
             x = cx + hx * scale
             y = cy + hy * scale
-            if (left_pinch or drag_hold) and index in {4, 6, 7, 8}:
-                # Meet at one pinch point. The index curls down; the palm stays put.
+            if left_pinch and index in {4, 6, 7, 8}:
                 pinch_x, pinch_y = -0.20, -0.38
                 if index == 4:
                     x = cx + pinch_x * scale
@@ -85,33 +83,30 @@ class DemoHandSource:
                     curl = {6: 0.40, 7: 0.70, 8: 1.0}[index]
                     x = cx + (hx * (1.0 - curl) + pinch_x * curl) * scale
                     y = cy + (hy * (1.0 - curl) + pinch_y * curl) * scale
-            if right_pinch and index == 4:
+            if drag_hold and index == 4:
                 mx, my = _BASE_HAND[12]
                 x = cx + mx * scale
                 y = cy + my * scale
-            if right_pinch and index == 8:
-                # Curl the index finger away so a middle pinch is unambiguous.
-                x = cx + hx * scale
-                y = cy + (hy + 0.16) * scale
+            if right_pinch and index == 4:
+                rx, ry = _BASE_HAND[16]
+                x = cx + rx * scale
+                y = cy + ry * scale
             points.append(Landmark(x=x, y=y, z=0.0))
         return points
 
     def _render(self, landmarks: list[Landmark], t: float) -> np.ndarray:
         frame = np.zeros((self.height, self.width, 3), dtype=np.uint8)
-        # Soft studio backdrop so the preview reads as a camera feed.
         yy = np.linspace(28, 52, self.height, dtype=np.float32)[:, None]
         xx = np.linspace(18, 36, self.width, dtype=np.float32)[None, :]
         frame[:, :, 0] = np.clip(yy + xx * 0.15, 0, 255).astype(np.uint8)
         frame[:, :, 1] = np.clip(yy * 0.85 + 8, 0, 255).astype(np.uint8)
         frame[:, :, 2] = np.clip(xx + 22, 0, 255).astype(np.uint8)
 
-        # Faint desk grid.
         for x in range(0, self.width, 40):
             frame[:, x] = np.clip(frame[:, x].astype(np.int16) + 8, 0, 255).astype(np.uint8)
         for y in range(0, self.height, 40):
             frame[y, :] = np.clip(frame[y, :].astype(np.int16) + 8, 0, 255).astype(np.uint8)
 
-        # Draw a simple palm so the skeleton sits on a visible hand.
         palm = np.array(
             [
                 _px(landmarks[0], self.width, self.height),

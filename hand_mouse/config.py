@@ -12,6 +12,7 @@ from typing import Any
 
 from hand_mouse.apps import default_pinned_apps, sanitize_pinned_apps
 from hand_mouse.landmarks import ANCHOR_INDEX, ANCHOR_MODES, ANCHOR_PALM
+from hand_mouse.macros import default_macros, sanitize_macros
 from hand_mouse.monitors import MONITOR_EDGE_JUMP, MONITOR_LOCK, MONITOR_MODES, MONITOR_SPAN
 
 
@@ -22,7 +23,7 @@ APP_DIR_NAME = "HandMouseController"
 class AppConfig:
     camera_index: int = 0
     mirror: bool = True
-    active_zone_margin: float = 0.14
+    active_zone_margin: float = 0.19
     smoothing: float = 0.55
     dead_zone: float = 0.35
     pinch_sensitivity: float = 0.55
@@ -37,6 +38,7 @@ class AppConfig:
     sound_enabled: bool = True
     show_camera_on_start: bool = True
     pinned_apps: list = field(default_factory=default_pinned_apps)
+    macros: list = field(default_factory=default_macros)
 
     def clamp(self) -> "AppConfig":
         self.camera_index = max(int(self.camera_index), 0)
@@ -56,6 +58,7 @@ class AppConfig:
         self.sound_enabled = bool(self.sound_enabled)
         self.show_camera_on_start = bool(self.show_camera_on_start)
         self.pinned_apps = sanitize_pinned_apps(self.pinned_apps)
+        self.macros = sanitize_macros(self.macros)
         return self
 
     def dead_zone_pixels(self, screen_width: int) -> float:
